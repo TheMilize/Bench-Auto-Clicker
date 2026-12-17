@@ -18,6 +18,8 @@ internal sealed class TrayMenuForm : BufferedForm
     private TraySnapshot _snapshot = new(ClickMode.Speed, false, false, 0, string.Empty);
     private Point _anchor;
     private bool _localToggleDown;
+    private bool _snapshotApplied;
+    private bool _snapshotRussian;
 
     public TrayMenuForm(Action toggle, Action<ClickMode> selectMode, Action settings, Action exit)
     {
@@ -72,22 +74,22 @@ internal sealed class TrayMenuForm : BufferedForm
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Window,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
         modes.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _modes = new RoundedButton[3];
+        _modes = new RoundedButton[Enum.GetValues<ClickMode>().Length];
         for (var index = 0; index < _modes.Length; index++)
         {
             var mode = (ClickMode)index;
-            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3));
+            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / _modes.Length));
             var button = new RoundedButton
             {
                 Dock = DockStyle.Fill,
-                Margin = new Padding(0, 0, index < 2 ? 6 : 0, 0),
-                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                Margin = new Padding(0, 0, index < _modes.Length - 1 ? 5 : 0, 0),
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold),
                 FillColor = Theme.Card,
                 HoverColor = Theme.CardHover
             };
@@ -223,9 +225,12 @@ internal sealed class TrayMenuForm : BufferedForm
             Math.Clamp(top, workingArea.Top + gap, Math.Max(workingArea.Top + gap, workingArea.Bottom - popupSize.Height - gap)));
     }
 
-    public void UpdateSnapshot(TraySnapshot snapshot)
+    public void UpdateSnapshot(TraySnapshot snapshot, bool force = false)
     {
+        if (!force && _snapshotApplied && _snapshot == snapshot && _snapshotRussian == AppStrings.IsRussian) return;
         _snapshot = snapshot;
+        _snapshotApplied = true;
+        _snapshotRussian = AppStrings.IsRussian;
         for (var index = 0; index < _modes.Length; index++)
         {
             _modes[index].Text = TrayController.ModeCaption((ClickMode)index);
@@ -248,7 +253,7 @@ internal sealed class TrayMenuForm : BufferedForm
         _subtitle.Text = AppStrings.T("Быстрое управление", "Quick controls");
         _settingsButton.Text = AppStrings.T("Открыть настройки", "Open settings");
         _exitButton.Text = AppStrings.T("Выход", "Exit");
-        UpdateSnapshot(_snapshot);
+        UpdateSnapshot(_snapshot, force: true);
         ApplyFrame();
         Invalidate(true);
     }

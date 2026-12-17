@@ -112,21 +112,21 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
         : key.ToString();
 }
 
-internal sealed record HotkeySettings(string Toggle, string Speed, string Random, string Burst)
+internal sealed record HotkeySettings(string Toggle, string Speed, string Random, string Burst, string Macro = "Ctrl+Shift+4")
 {
-    public static HotkeySettings Defaults { get; } = new("F6", "Ctrl+Shift+1", "Ctrl+Shift+2", "Ctrl+Shift+3");
+    public static HotkeySettings Defaults { get; } = new("F6", "Ctrl+Shift+1", "Ctrl+Shift+2", "Ctrl+Shift+3", "Ctrl+Shift+4");
 
     public HotkeySettings Normalize() => TryValidate(out var normalized, out _) ? normalized : Defaults;
 
     public bool TryValidate(out HotkeySettings normalized, out string error)
     {
         normalized = this;
-        var values = new[] { Toggle, Speed, Random, Burst };
+        var values = new[] { Toggle, Speed, Random, Burst, Macro };
         var gestures = new HotkeyGesture[values.Length];
         var labels = new[]
         {
             AppStrings.T("Запуск / стоп", "Start / stop"), AppStrings.T("Скорость", "Speed"),
-            AppStrings.T("Случайно", "Random"), AppStrings.T("Серии", "Burst")
+            AppStrings.T("Случайно", "Random"), AppStrings.T("Серии", "Burst"), AppStrings.T("Макросы", "Macros")
         };
         for (var index = 0; index < values.Length; index++)
         {
@@ -151,7 +151,7 @@ internal sealed record HotkeySettings(string Toggle, string Speed, string Random
             }
         }
         normalized = new HotkeySettings(gestures[0].ToString(), gestures[1].ToString(),
-            gestures[2].ToString(), gestures[3].ToString());
+            gestures[2].ToString(), gestures[3].ToString(), gestures[4].ToString());
         error = string.Empty;
         return true;
     }

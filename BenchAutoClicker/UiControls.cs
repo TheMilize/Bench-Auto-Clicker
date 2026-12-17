@@ -356,6 +356,11 @@ internal sealed class NumberBox : Control
             _focused = true;
             UpdateEditorText();
             Invalidate();
+            // A click places the caret after focus; select afterwards so typing replaces "∞" or the old value.
+            BeginInvoke(() =>
+            {
+                if (_editor.Focused) _editor.SelectAll();
+            });
         };
         _editor.Leave += (_, _) =>
         {
@@ -555,7 +560,18 @@ internal sealed class NumberBox : Control
 
     private void CommitEditorText()
     {
-        if (NumberText.TryParse(_editor.Text, out var value))
+        var text = _editor.Text;
+        var hasZeroText = !string.IsNullOrWhiteSpace(ZeroText) && Minimum <= 0;
+        if (hasZeroText && text.Contains(ZeroText, StringComparison.Ordinal) && text.Trim() != ZeroText)
+        {
+            // Typing next to the "∞" placeholder: keep only what was typed.
+            text = text.Replace(ZeroText, string.Empty, StringComparison.Ordinal);
+        }
+        if (hasZeroText && NumberText.IsUnlimited(text))
+        {
+            Value = 0;
+        }
+        else if (NumberText.TryParse(text, out var value))
         {
             Value = value;
         }
@@ -569,7 +585,8 @@ internal sealed class NumberBox : Control
             return;
         }
 
-        var formatted = !_focused && _value == 0 && !string.IsNullOrWhiteSpace(ZeroText)
+        // "∞" stays visible while editing too, so stepping or typing down to zero shows "no limit".
+        var formatted = _value == 0 && !string.IsNullOrWhiteSpace(ZeroText)
             ? ZeroText : FormatValue();
         if (_editor.Text != formatted)
         {
@@ -1379,12 +1396,15 @@ internal class RoundedButton : Button
 
     protected virtual void DrawContent(Graphics graphics, Rectangle textRectangle, Color textColor, Color surfaceColor)
     {
-        if (!string.IsNullOrWhiteSpace(IconGlyph) && textRectangle.Width > LogicalToDeviceUnits(76))
+        var iconWidth = LogicalToDeviceUnits(17);
+        var iconGap = LogicalToDeviceUnits(7);
+        var measuredText = string.IsNullOrWhiteSpace(IconGlyph) ? 0 :
+            TextRenderer.MeasureText(graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        // The caption matters more than the glyph: draw the icon only when both fit completely.
+        if (!string.IsNullOrWhiteSpace(IconGlyph) && textRectangle.Width > LogicalToDeviceUnits(76) &&
+            textRectangle.Width >= measuredText + iconWidth + iconGap + LogicalToDeviceUnits(8))
         {
-            var iconWidth = LogicalToDeviceUnits(17);
-            var iconGap = LogicalToDeviceUnits(7);
-            var textWidth = Math.Min(textRectangle.Width - iconWidth - iconGap,
-                TextRenderer.MeasureText(graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width);
+            var textWidth = Math.Min(textRectangle.Width - iconWidth - iconGap, measuredText);
             var groupLeft = textRectangle.Left + Math.Max(0, (textRectangle.Width - textWidth - iconWidth - iconGap) / 2);
             using var glyphFont = new Font("Segoe MDL2 Assets", 11F);
             TextRenderer.DrawText(graphics, IconGlyph, glyphFont,
