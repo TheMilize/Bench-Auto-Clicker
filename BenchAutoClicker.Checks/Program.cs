@@ -19,6 +19,22 @@ var checks = new (string Name, Action Run)[]
         Parses("3,5", 3.5m)),
     ("Numeric input accepts decimal point", () =>
         Parses("3.5", 3.5m)),
+    ("Numeric input accepts units and spaces", () =>
+    {
+        Parses("30 с", 30m);
+        Parses("5,5 CPS", 5.5m);
+        Parses("200ms", 200m);
+        Parses("15 %", 15m);
+        Parses("1 000", 1000m);
+        if (NumberText.TryParse("abc", out _) || NumberText.TryParse("5x5", out _) || NumberText.TryParse("1.2.3", out _))
+            throw new InvalidOperationException("Garbage was accepted as a number.");
+    }),
+    ("Empty or ∞ input means no limit", () =>
+    {
+        if (!NumberText.IsUnlimited("") || !NumberText.IsUnlimited(" ∞ ") || !NumberText.IsUnlimited("Бесконечно") ||
+            NumberText.IsUnlimited("0") || NumberText.IsUnlimited("10"))
+            throw new InvalidOperationException("Unlimited input is detected wrongly.");
+    }),
     ("CPS lower boundary is rejected", () =>
         Throws<ArgumentOutOfRangeException>(() => ScheduleMath.IntervalFromClicksPerSecond(0.19))),
     ("CPS upper boundary is rejected", () =>
@@ -72,6 +88,8 @@ var checks = new (string Name, Action Run)[]
     ("Random mode waits before its first click", () => EngineChecks.RandomFirstWait().GetAwaiter().GetResult()),
     ("Random mode can stop during an hour-long wait", () => EngineChecks.StopRandomWait().GetAwaiter().GetResult()),
     ("Burst mode respects series size and pause", () => EngineChecks.BurstCadence().GetAwaiter().GetResult()),
+    ("Burst cadence compensates click and observer processing time", () => EngineChecks.BurstWait(4, 3, 13).GetAwaiter().GetResult()),
+    ("Burst overrun starts a fresh interval", () => EngineChecks.BurstWait(60, 0, 20).GetAwaiter().GetResult()),
     ("Duration limit interrupts a long random wait without clicking", () => EngineChecks.DurationLimit().GetAwaiter().GetResult()),
     ("Blocked clicks do not consume physical click limit", () => EngineChecks.BlockedClicks().GetAwaiter().GetResult()),
     ("Engine stops and restarts without duplicate workers", () => EngineChecks.Restart().GetAwaiter().GetResult()),
@@ -81,8 +99,10 @@ var checks = new (string Name, Action Run)[]
     ("Engine metrics freeze after stop", () => EngineChecks.FrozenMetrics().GetAwaiter().GetResult()),
     ("Duration limit interrupts a burst pause", () => EngineChecks.BurstDuration().GetAwaiter().GetResult()),
     ("Duration shorter than speed interval never emits an early click", () => EngineChecks.SpeedDuration().GetAwaiter().GetResult()),
-    ("Disposed engine rejects new starts", () => EngineChecks.DisposedStart().GetAwaiter().GetResult())
+    ("Disposed engine rejects new starts", () => EngineChecks.DisposedStart().GetAwaiter().GetResult()),
+    ("Concurrent disposal waits for the worker in every caller", () => EngineChecks.ConcurrentDispose().GetAwaiter().GetResult())
 };
+checks = [.. checks, .. MacroChecks.All];
 
 var failures = 0;
 foreach (var check in checks)

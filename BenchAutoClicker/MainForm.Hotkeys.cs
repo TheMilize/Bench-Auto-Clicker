@@ -5,6 +5,7 @@ internal sealed partial class MainForm
     private const int HotKeySpeed = 10;
     private const int HotKeyRandom = 11;
     private const int HotKeyBurst = 12;
+    private const int HotKeyMacro = 13;
     private HotkeySettings _hotkeys = HotkeySettings.Defaults;
     private readonly Dictionary<int, HotkeyGesture> _registeredHotkeys = [];
     private readonly HashSet<Keys> _localKeysDown = [];
@@ -14,8 +15,8 @@ internal sealed partial class MainForm
 
     private IEnumerable<(int Id, HotkeyGesture Gesture)> UserHotkeys(HotkeySettings settings)
     {
-        var values = new[] { settings.Toggle, settings.Speed, settings.Random, settings.Burst };
-        var ids = new[] { HotKeyToggle, HotKeySpeed, HotKeyRandom, HotKeyBurst };
+        var values = new[] { settings.Toggle, settings.Speed, settings.Random, settings.Burst, settings.Macro };
+        var ids = new[] { HotKeyToggle, HotKeySpeed, HotKeyRandom, HotKeyBurst, HotKeyMacro };
         for (var index = 0; index < ids.Length; index++)
         {
             if (HotkeyGesture.TryParse(values[index], out var gesture)) yield return (ids[index], gesture);
@@ -87,6 +88,7 @@ internal sealed partial class MainForm
     private string? CheckHotkeyAvailability(HotkeySettings settings)
     {
         if (!settings.TryValidate(out var normalized, out var error)) return error;
+        if (normalized == _hotkeys) return null;
         var probes = new List<int>();
         try
         {
@@ -136,6 +138,7 @@ internal sealed partial class MainForm
         StoreHotkeyPreferences();
         _localKeysDown.Clear();
         UpdateRegistrationState();
+        RefreshPresets(); // "∞ Until F6" names the start/stop key.
         return true;
     }
 
@@ -149,6 +152,7 @@ internal sealed partial class MainForm
         _preferences.SpeedHotkey = _hotkeys.Speed;
         _preferences.RandomHotkey = _hotkeys.Random;
         _preferences.BurstHotkey = _hotkeys.Burst;
+        _preferences.MacroHotkey = _hotkeys.Macro;
     }
 
     private bool TrySelectMode(ClickMode mode)
@@ -181,6 +185,7 @@ internal sealed partial class MainForm
             case HotKeySpeed: return TrySelectMode(ClickMode.Speed);
             case HotKeyRandom: return TrySelectMode(ClickMode.RandomInterval);
             case HotKeyBurst: return TrySelectMode(ClickMode.Burst);
+            case HotKeyMacro: return TrySelectMode(ClickMode.Macro);
             default: return false;
         }
     }

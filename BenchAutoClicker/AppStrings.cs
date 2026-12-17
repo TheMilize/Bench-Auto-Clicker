@@ -24,7 +24,7 @@ internal static class AppStrings
         ["Скорость"] = "Speed",
         ["Случайно"] = "Random",
         ["Серии"] = "Burst",
-        ["АВТОМАТИЗАЦИЯ ПОД КОНТРОЛЕМ · v2.0"] = "AUTOMATION UNDER CONTROL · v2.1",
+        ["АВТОМАТИЗАЦИЯ ПОД КОНТРОЛЕМ · v2.4"] = "AUTOMATION UNDER CONTROL · v2.4",
         ["Скорость, CPS"] = "Speed, CPS",
         ["Интервал, мс"] = "Interval, ms",
         ["Пресет"] = "Preset",
@@ -98,7 +98,24 @@ internal static class AppStrings
         ["F7 локально"] = "F7 in app",
         ["Аварийная клавиша недоступна"] = "Emergency hotkey unavailable",
         ["Некоторые горячие клавиши доступны только в окне"] = "Some hotkeys work only inside the app",
-        ["Проверьте настройки"] = "Check settings"
+        ["Проверьте настройки"] = "Check settings",
+        ["Макросы"] = "Macros",
+        ["Макрос"] = "Macro",
+        ["Нет макросов"] = "No macros",
+        [" раз"] = " times",
+        ["Повторов, 0 = ∞"] = "Repeats, 0 = ∞",
+        ["Скорость, %"] = "Speed, %",
+        ["Разброс пауз, %"] = "Wait variation, %",
+        ["Сочетания клавиш, текст, мышь, циклы и условия"] = "Shortcuts, text, mouse, loops and conditions",
+        ["Редактор…"] = "Editor…",
+        ["● Запись"] = "● Record",
+        ["∞ повторов"] = "∞ repeats",
+        ["+ Добавить…"] = "+ Add…",
+        ["Макрос выполнен"] = "Macro finished",
+        ["Макрос запущен"] = "Macro running",
+        ["Сколько раз выполнить макрос. 0 — бесконечно, до F6 или лимита."] = "How many times to run the macro. 0 runs until F6 or a limit.",
+        ["Множитель всех пауз: 200% — вдвое быстрее, 50% — вдвое медленнее."] = "Scales every wait: 200% is twice as fast, 50% is half speed.",
+        ["Случайно удлиняет или укорачивает каждую паузу — движения выглядят естественнее."] = "Randomly lengthens or shortens each wait for more natural timing."
     };
 
     public static string Language { get; private set; } = "system";

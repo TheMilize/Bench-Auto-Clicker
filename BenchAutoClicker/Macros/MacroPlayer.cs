@@ -1,0 +1,452 @@
+using System.Drawing;
+
+namespace BenchAutoClicker;
+
+/// <summary>Input operations used by macros. The native implementation refuses input aimed at Bench Auto Clicker.</summary>
+public interface IMacroInput
+{
+    /// <summary>Returns false when a key press was blocked. Key releases are never blocked.</summary>
+    bool Key(ushort virtualKey, bool down);
+
+    bool TypeText(string text);
+
+    void MoveTo(Point point);
+
+    Point GetCursor();
+
+    /// <summary>Presses or releases a button at the current cursor. Returns false when a press was blocked.</summary>
+    bool Button(MacroButton button, bool down);
+
+    bool Wheel(int delta, bool horizontal);
+
+    /// <summary>Screen color as 0xRRGGBB, or -1 when it cannot be read.</summary>
+    int GetPixel(Point point);
+
+    string GetForegroundTitle();
+
+    bool Focus(string titleContains);
+}
+
+public sealed record MacroRunOptions(
+    MacroProgram Program,
+    int Repeat = 1,
+    double Speed = 1,
+    double Humanize = 0,
+    Func<string, MacroProgram?>? Resolve = null);
+
+public sealed class MacroRuntimeException(int line, string message)
+    : Exception(MacroText.T($"Макрос, строка {line}: {message}", $"Macro line {line}: {message}"))
+{
+    public int Line { get; } = line;
+}
+
+internal sealed class MacroPlayer
+{
+    public const int RepeatGapMilliseconds = 20;
+    public const int ConditionPollMilliseconds = 50;
+    public const int MaximumCallDepth = 8;
+
+    private readonly IMacroInput _input;
+    private readonly MacroRunOptions _options;
+    private readonly Func<TimeSpan, Task> _delay;
+    private readonly Func<int, bool> _reserveClicks;
+    private readonly Func<bool> _durationReached;
+    private readonly Action<ClickResult> _clicked;
+    private readonly Action<int, int, int> _progress;
+    private readonly Action<string> _status;
+    private readonly TimeProvider _time;
+    private readonly CancellationToken _token;
+    private readonly HashSet<ushort> _heldKeys = [];
+    private readonly HashSet<MacroButton> _heldButtons = [];
+    private readonly Random _random;
+    private long _waits;
+    private int _iteration;
+    private int _depth;
+
+    public MacroPlayer(
+        IMacroInput input,
+        MacroRunOptions options,
+        TimeProvider time,
+        Func<TimeSpan, Task> delay,
+        Func<int, bool> reserveClicks,
+        Func<bool> durationReached,
+        Action<ClickResult> clicked,
+        Action<int, int, int> progress,
+        Action<string> status,
+        CancellationToken token,
+        Random? random = null)
+    {
+        _input = input;
+        _options = options;
+        _time = time;
+        _delay = delay;
+        _reserveClicks = reserveClicks;
+        _durationReached = durationReached;
+        _clicked = clicked;
+        _progress = progress;
+        _status = status;
+        _token = token;
+        _random = random ?? Random.Shared;
+    }
+
+    /// <summary>Runs every repetition and returns why the session ended.</summary>
+    public async Task<SessionEndReason> RunAsync()
+    {
+        try
+        {
+            for (_iteration = 1; _options.Repeat == 0 || _iteration <= _options.Repeat; _iteration++)
+            {
+                var waitsBefore = _waits;
+                _progress(_iteration, _options.Repeat, 0);
+                await RunNodesAsync(_options.Program.Nodes).ConfigureAwait(false);
+                if (_waits == waitsBefore) await PauseAsync(1).ConfigureAwait(false);
+            }
+            return SessionEndReason.MacroCompleted;
+        }
+        catch (EndSignal end)
+        {
+            return end.Reason;
+        }
+        finally
+        {
+            ReleaseAll();
+        }
+    }
+
+    private async Task RunNodesAsync(IReadOnlyList<MacroNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            _token.ThrowIfCancellationRequested();
+            if (_durationReached()) throw new EndSignal(SessionEndReason.DurationLimit);
+            _progress(_iteration, _options.Repeat, node.Line);
+            await RunNodeAsync(node).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RunNodeAsync(MacroNode node)
+    {
+        switch (node)
+        {
+            case MacroKeyPress press:
+                for (var time = 0; time < press.Times; time++)
+                {
+                    if (time > 0) await PauseAsync(RepeatGapMilliseconds).ConfigureAwait(false);
+                    PressCombo(press.Keys, press.Line);
+                }
+                break;
+            case MacroKeyState state:
+                if (state.Down) foreach (var key in state.Keys) KeyDown(key);
+                else foreach (var key in state.Keys.Reverse()) KeyUp(key);
+                break;
+            case MacroHold hold:
+                foreach (var key in hold.Keys) KeyDown(key);
+                await PauseAsync(hold.Duration).ConfigureAwait(false);
+                foreach (var key in hold.Keys.Reverse()) KeyUp(key);
+                break;
+            case MacroType type:
+                await TypeAsync(type).ConfigureAwait(false);
+                break;
+            case MacroClick click:
+                for (var time = 0; time < click.Times; time++)
+                {
+                    if (time > 0) await PauseAsync(RepeatGapMilliseconds).ConfigureAwait(false);
+                    Click(click);
+                }
+                break;
+            case MacroButtonState state:
+                if (state.At is { } at) _input.MoveTo(at);
+                if (state.Down) ButtonDown(state.Button);
+                else ButtonUp(state.Button);
+                break;
+            case MacroMove move:
+                await MoveAsync(move).ConfigureAwait(false);
+                break;
+            case MacroWheel wheel:
+                if (wheel.At is { } wheelAt) _input.MoveTo(wheelAt);
+                if (!_input.Wheel(wheel.Notches * 120, wheel.Horizontal))
+                    _clicked(ClickResult.Blocked(_input.GetCursor()));
+                break;
+            case MacroWait wait:
+                await PauseAsync(wait.Duration).ConfigureAwait(false);
+                break;
+            case MacroRepeat repeat:
+                for (var pass = 0; repeat.Count is null || pass < repeat.Count; pass++)
+                {
+                    if (!await RunLoopBodyAsync(repeat.Body).ConfigureAwait(false)) break;
+                }
+                break;
+            case MacroWhile loop:
+                while (Evaluate(loop.Condition))
+                {
+                    if (!await RunLoopBodyAsync(loop.Body).ConfigureAwait(false)) break;
+                }
+                break;
+            case MacroIf branch:
+                await RunNodesAsync(Evaluate(branch.Condition) ? branch.Then : branch.Else).ConfigureAwait(false);
+                break;
+            case MacroWaitUntil wait:
+                await WaitUntilAsync(wait).ConfigureAwait(false);
+                break;
+            case MacroFocus focus:
+                if (!_input.Focus(focus.Title))
+                    throw new MacroRuntimeException(focus.Line, MacroText.T(
+                        $"окно «{focus.Title}» не найдено.", $"no window titled “{focus.Title}” was found."));
+                await PauseAsync(100).ConfigureAwait(false);
+                break;
+            case MacroCall call:
+                await CallAsync(call).ConfigureAwait(false);
+                break;
+            case MacroStatus status:
+                _status(status.Text);
+                break;
+            case MacroBreak:
+                throw new BreakSignal();
+            case MacroStop:
+                throw new EndSignal(SessionEndReason.MacroCompleted);
+        }
+    }
+
+    /// <summary>Returns false when the loop was left with break.</summary>
+    private async Task<bool> RunLoopBodyAsync(IReadOnlyList<MacroNode> body)
+    {
+        var waitsBefore = _waits;
+        try
+        {
+            await RunNodesAsync(body).ConfigureAwait(false);
+        }
+        catch (BreakSignal)
+        {
+            return false;
+        }
+        // An endless loop without waits must still yield instead of flooding Windows with input.
+        if (_waits == waitsBefore) await PauseAsync(1).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task CallAsync(MacroCall call)
+    {
+        var program = _options.Resolve?.Invoke(call.Name)
+            ?? throw new MacroRuntimeException(call.Line, MacroText.T(
+                $"макрос «{call.Name}» не найден или содержит ошибки.", $"macro “{call.Name}” is missing or has errors."));
+        if (_depth >= MaximumCallDepth)
+            throw new MacroRuntimeException(call.Line, MacroText.T(
+                "слишком глубокая цепочка вызовов (возможна рекурсия).", "calls are nested too deeply (possible recursion)."));
+        _depth++;
+        try
+        {
+            await RunNodesAsync(program.Nodes).ConfigureAwait(false);
+        }
+        catch (BreakSignal)
+        {
+            // break inside a called macro ends that macro only.
+        }
+        finally
+        {
+            _depth--;
+        }
+    }
+
+    private void PressCombo(ushort[] keys, int line)
+    {
+        var pressed = new List<ushort>(keys.Length);
+        try
+        {
+            foreach (var key in keys)
+            {
+                if (!KeyDown(key)) break;
+                pressed.Add(key);
+            }
+        }
+        finally
+        {
+            for (var index = pressed.Count - 1; index >= 0; index--) KeyUp(pressed[index]);
+        }
+    }
+
+    private bool KeyDown(ushort key)
+    {
+        if (!_input.Key(key, true))
+        {
+            _clicked(ClickResult.Blocked(_input.GetCursor()));
+            return false;
+        }
+        _heldKeys.Add(key);
+        return true;
+    }
+
+    private void KeyUp(ushort key)
+    {
+        _input.Key(key, false);
+        _heldKeys.Remove(key);
+    }
+
+    private void Click(MacroClick click)
+    {
+        var physical = click.Double ? 2 : 1;
+        if (!_reserveClicks(physical)) throw new EndSignal(SessionEndReason.ClickLimit);
+        if (click.At is { } at) _input.MoveTo(at);
+        for (var index = 0; index < physical; index++)
+        {
+            if (!_input.Button(click.Button, true))
+            {
+                _reserveClicks(-physical + index);
+                _clicked(ClickResult.Blocked(_input.GetCursor()));
+                return;
+            }
+            _input.Button(click.Button, false);
+        }
+        _clicked(ClickResult.Sent(_input.GetCursor(), physical));
+    }
+
+    private void ButtonDown(MacroButton button)
+    {
+        if (!_reserveClicks(1)) throw new EndSignal(SessionEndReason.ClickLimit);
+        if (!_input.Button(button, true))
+        {
+            _reserveClicks(-1);
+            _clicked(ClickResult.Blocked(_input.GetCursor()));
+            return;
+        }
+        _heldButtons.Add(button);
+        _clicked(ClickResult.Sent(_input.GetCursor(), 1));
+    }
+
+    private void ButtonUp(MacroButton button)
+    {
+        _input.Button(button, false);
+        _heldButtons.Remove(button);
+    }
+
+    private async Task TypeAsync(MacroType type)
+    {
+        if (type.CharacterDelayMilliseconds <= 0)
+        {
+            if (!_input.TypeText(type.Text)) _clicked(ClickResult.Blocked(_input.GetCursor()));
+            return;
+        }
+        var first = true;
+        foreach (var character in EnumerateTextElements(type.Text))
+        {
+            if (!first) await PauseAsync(type.CharacterDelayMilliseconds).ConfigureAwait(false);
+            first = false;
+            if (!_input.TypeText(character))
+            {
+                _clicked(ClickResult.Blocked(_input.GetCursor()));
+                return;
+            }
+        }
+    }
+
+    private static IEnumerable<string> EnumerateTextElements(string text)
+    {
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext()) yield return enumerator.GetTextElement();
+    }
+
+    private async Task MoveAsync(MacroMove move)
+    {
+        var start = _input.GetCursor();
+        var target = move.Relative ? new Point(start.X + move.Target.X, start.Y + move.Target.Y) : move.Target;
+        var duration = Scale(move.DurationMilliseconds);
+        if (duration < 15)
+        {
+            _input.MoveTo(target);
+            return;
+        }
+        var started = _time.GetTimestamp();
+        while (true)
+        {
+            var progress = Math.Min(1, _time.GetElapsedTime(started).TotalMilliseconds / duration);
+            // Ease in and out so the motion resembles a hand rather than a linear jump.
+            var eased = progress < 0.5 ? 2 * progress * progress : 1 - Math.Pow(-2 * progress + 2, 2) / 2;
+            _input.MoveTo(new Point(
+                start.X + (int)Math.Round((target.X - start.X) * eased),
+                start.Y + (int)Math.Round((target.Y - start.Y) * eased)));
+            if (progress >= 1) return;
+            await DelayRawAsync(TimeSpan.FromMilliseconds(10)).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WaitUntilAsync(MacroWaitUntil wait)
+    {
+        var started = _time.GetTimestamp();
+        while (!Evaluate(wait.Condition))
+        {
+            if (wait.TimeoutMilliseconds > 0 &&
+                _time.GetElapsedTime(started).TotalMilliseconds >= wait.TimeoutMilliseconds)
+            {
+                throw new MacroRuntimeException(wait.Line, MacroText.T(
+                    "условие не выполнилось за отведённое время.", "the condition was not met before the timeout."));
+            }
+            await DelayRawAsync(TimeSpan.FromMilliseconds(ConditionPollMilliseconds)).ConfigureAwait(false);
+        }
+    }
+
+    private bool Evaluate(MacroCondition condition)
+    {
+        var result = condition switch
+        {
+            MacroPixelCondition pixel => ColorMatches(_input.GetPixel(pixel.At), pixel.Rgb, pixel.Tolerance),
+            MacroWindowCondition window => _input.GetForegroundTitle()
+                .Contains(window.TitleContains, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+        return result != condition.Negate;
+    }
+
+    internal static bool ColorMatches(int actual, int expected, int tolerance)
+    {
+        if (actual < 0) return false;
+        return Math.Abs(((actual >> 16) & 0xFF) - ((expected >> 16) & 0xFF)) <= tolerance
+            && Math.Abs(((actual >> 8) & 0xFF) - ((expected >> 8) & 0xFF)) <= tolerance
+            && Math.Abs((actual & 0xFF) - (expected & 0xFF)) <= tolerance;
+    }
+
+    private Task PauseAsync(MacroDuration duration)
+    {
+        var milliseconds = duration.Minimum == duration.Maximum
+            ? duration.Minimum
+            : _random.Next(duration.Minimum, duration.Maximum + 1);
+        return PauseAsync(milliseconds);
+    }
+
+    private async Task PauseAsync(double milliseconds)
+    {
+        var scaled = Scale(milliseconds);
+        if (_options.Humanize > 0 && scaled > 0)
+            scaled *= 1 + ((_random.NextDouble() * 2) - 1) * _options.Humanize;
+        _waits++;
+        await DelayRawAsync(TimeSpan.FromMilliseconds(Math.Max(0, scaled))).ConfigureAwait(false);
+    }
+
+    private async Task DelayRawAsync(TimeSpan delay)
+    {
+        _waits++;
+        await _delay(delay).ConfigureAwait(false);
+        if (_durationReached()) throw new EndSignal(SessionEndReason.DurationLimit);
+    }
+
+    private double Scale(double milliseconds) => milliseconds / Math.Clamp(_options.Speed, 0.1, 10);
+
+    private void ReleaseAll()
+    {
+        foreach (var button in _heldButtons.ToArray())
+        {
+            try { _input.Button(button, false); } catch { /* Best effort: never leave a button stuck. */ }
+        }
+        foreach (var key in _heldKeys.Reverse().ToArray())
+        {
+            try { _input.Key(key, false); } catch { /* Best effort: never leave a key stuck. */ }
+        }
+        _heldButtons.Clear();
+        _heldKeys.Clear();
+    }
+
+    private sealed class BreakSignal : Exception;
+
+    private sealed class EndSignal(SessionEndReason reason) : Exception
+    {
+        public SessionEndReason Reason { get; } = reason;
+    }
+}
