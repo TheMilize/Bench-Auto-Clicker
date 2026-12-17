@@ -1,5 +1,12 @@
 namespace BenchAutoClicker;
 
+internal enum PreferencesAction
+{
+    None,
+    CheckUpdates,
+    Uninstall
+}
+
 internal sealed record AppPreferences(string Language, bool LaunchAtLogin, bool TrayMode, HotkeySettings? Hotkeys = null);
 
 internal sealed class PreferencesForm : BufferedForm
@@ -13,6 +20,7 @@ internal sealed class PreferencesForm : BufferedForm
     private readonly Func<HotkeySettings, string?>? _validateHotkeys;
 
     public AppPreferences Result { get; private set; }
+    public PreferencesAction RequestedAction { get; private set; }
 
     public PreferencesForm(AppPreferences preferences, Func<HotkeySettings, string?>? validateHotkeys = null)
     {
@@ -22,7 +30,7 @@ internal sealed class PreferencesForm : BufferedForm
         Text = AppStrings.T("Настройки приложения", "Application settings");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(520, 550);
+        ClientSize = new Size(520, 668);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -36,10 +44,10 @@ internal sealed class PreferencesForm : BufferedForm
         var layout = new BufferedTableLayoutPanel
         {
             Dock = DockStyle.Fill, Padding = new Padding(16), Margin = Padding.Empty,
-            ColumnCount = 1, RowCount = 7, BackColor = Theme.Window
+            ColumnCount = 1, RowCount = 8, BackColor = Theme.Window
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 28F, 60F, 100F, 210F, 30F, 36F })
+        foreach (var height in new[] { 28F, 60F, 100F, 270F, 58F, 30F, 36F })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
@@ -119,17 +127,18 @@ internal sealed class PreferencesForm : BufferedForm
         var hotkeys = (preferences.Hotkeys ?? HotkeySettings.Defaults).Normalize();
         _hotkeyBoxes = [
             new HotkeyBox { Value = hotkeys.Toggle }, new HotkeyBox { Value = hotkeys.Speed },
-            new HotkeyBox { Value = hotkeys.Random }, new HotkeyBox { Value = hotkeys.Burst }
+            new HotkeyBox { Value = hotkeys.Random }, new HotkeyBox { Value = hotkeys.Burst },
+            new HotkeyBox { Value = hotkeys.Macro }
         ];
         var labels = new[] {
             AppStrings.T("Запуск / стоп", "Start / stop"), AppStrings.T("Режим «Скорость»", "Speed mode"),
-            AppStrings.T("Режим «Случайно»", "Random mode"), AppStrings.T("Режим «Серии»", "Burst mode")
+            AppStrings.T("Режим «Случайно»", "Random mode"), AppStrings.T("Режим «Серии»", "Burst mode"),
+            AppStrings.T("Режим «Макросы»", "Macro mode")
         };
-        var shortcuts = Grid(2, 2);
+        var shortcuts = Grid(2, 3);
         shortcuts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         shortcuts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        shortcuts.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        shortcuts.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        for (var row = 0; row < 3; row++) shortcuts.RowStyles.Add(new RowStyle(SizeType.Percent, 100F / 3));
         for (var index = 0; index < _hotkeyBoxes.Length; index++)
         {
             var field = Grid(1, 2);
@@ -161,10 +170,38 @@ internal sealed class PreferencesForm : BufferedForm
             "Тема и цвет акцента автоматически подстраиваются под Windows.",
             "Theme and accent color automatically follow Windows."), 8F, FontStyle.Regular, Theme.Muted);
         themeText.Dock = DockStyle.Fill;
-        layout.Controls.Add(themeText, 0, 4);
+        layout.Controls.Add(themeText, 0, 5);
         _error = Label(string.Empty, 8F, FontStyle.Regular, Theme.Red);
         _error.Dock = DockStyle.Fill;
-        layout.Controls.Add(_error, 0, 5);
+        layout.Controls.Add(_error, 0, 6);
+
+        var maintenance = Card();
+        maintenance.Padding = new Padding(12, 8, 12, 8);
+        var maintenanceLayout = Grid(3, 1);
+        maintenanceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        maintenanceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+        maintenanceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+        var versionLabel = Label(AppStrings.Format("Версия {0}", "Version {0}", AppUpdater.CurrentVersion), 9F, FontStyle.Bold, Theme.Text);
+        versionLabel.Dock = DockStyle.Fill;
+        var updates = new RoundedButton
+        {
+            Text = AppStrings.T("Проверить обновления", "Check for updates"), Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 6, 0), Font = new Font("Segoe UI", 8F),
+            FillColor = Theme.Input, HoverColor = Theme.CardHover, BorderColor = Theme.Border
+        };
+        var uninstall = new RoundedButton
+        {
+            Text = AppStrings.T("Удалить с ПК…", "Uninstall…"), Dock = DockStyle.Fill, Margin = Padding.Empty,
+            Font = new Font("Segoe UI", 8F), FillColor = Theme.Input, HoverColor = Theme.CardHover,
+            BorderColor = Theme.Border, ForeColor = Theme.Red
+        };
+        updates.Click += (_, _) => RequestAction(PreferencesAction.CheckUpdates);
+        uninstall.Click += (_, _) => RequestAction(PreferencesAction.Uninstall);
+        maintenanceLayout.Controls.Add(versionLabel, 0, 0);
+        maintenanceLayout.Controls.Add(updates, 1, 0);
+        maintenanceLayout.Controls.Add(uninstall, 2, 0);
+        maintenance.Controls.Add(maintenanceLayout);
+        layout.Controls.Add(maintenance, 0, 4);
 
         foreach (var box in _hotkeyBoxes)
         {
@@ -183,6 +220,7 @@ internal sealed class PreferencesForm : BufferedForm
             _hotkeyBoxes[1].Value = defaults.Speed;
             _hotkeyBoxes[2].Value = defaults.Random;
             _hotkeyBoxes[3].Value = defaults.Burst;
+            _hotkeyBoxes[4].Value = defaults.Macro;
             ValidateCurrentHotkeys();
         };
 
@@ -206,15 +244,23 @@ internal sealed class PreferencesForm : BufferedForm
         _applyButton.Click += (_, _) => Apply();
         actions.Controls.Add(cancel, 0, 0);
         actions.Controls.Add(_applyButton, 1, 0);
-        layout.Controls.Add(actions, 0, 6);
+        layout.Controls.Add(actions, 0, 7);
         AcceptButton = _applyButton;
         CancelButton = cancel;
         RefreshAppearance();
         ResumeLayout(true);
     }
 
+    /// <summary>Closes without applying other edits; the main window performs the action.</summary>
+    private void RequestAction(PreferencesAction action)
+    {
+        RequestedAction = action;
+        DialogResult = DialogResult.Cancel;
+        Close();
+    }
+
     private HotkeySettings CurrentHotkeys() => new(_hotkeyBoxes[0].Value, _hotkeyBoxes[1].Value,
-        _hotkeyBoxes[2].Value, _hotkeyBoxes[3].Value);
+        _hotkeyBoxes[2].Value, _hotkeyBoxes[3].Value, _hotkeyBoxes[4].Value);
 
     private void ValidateCurrentHotkeys()
     {

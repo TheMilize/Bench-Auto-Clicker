@@ -73,6 +73,22 @@ internal static class EngineChecks
         Assert(timestamps[2] - timestamps[1] >= TimeSpan.FromMilliseconds(75), "Inter-series pause skipped.");
     }
 
+    public static async Task BurstWait(int clickMilliseconds, int observerMilliseconds, int expectedWaitMilliseconds)
+    {
+        var timeProvider = new RecordingTimeProvider();
+        await using var engine = new ClickEngine(_ =>
+        {
+            timeProvider.Advance(TimeSpan.FromMilliseconds(clickMilliseconds));
+            return ClickResult.Sent(Point.Empty, 1);
+        }, timeProvider);
+        engine.ClickCompleted += _ => timeProvider.Advance(TimeSpan.FromMilliseconds(observerMilliseconds));
+        engine.Start(Configuration(ClickMode.Burst) with { MaxClicks = 2 });
+        var delay = await timeProvider.FirstDelay.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await engine.StopAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert(delay == TimeSpan.FromMilliseconds(expectedWaitMilliseconds),
+            $"Expected a {expectedWaitMilliseconds} ms burst wait, got {delay.TotalMilliseconds} ms.");
+    }
+
     public static async Task DurationLimit()
     {
         var clicks = 0;
@@ -237,6 +253,46 @@ internal static class EngineChecks
         throw new InvalidOperationException("Disposed engine accepted new work.");
     }
 
+    public static async Task ConcurrentDispose()
+    {
+        var entered = Signal();
+        using var release = new ManualResetEventSlim();
+        await using var engine = new ClickEngine(_ =>
+        {
+            entered.TrySetResult();
+            release.Wait();
+            return ClickResult.Sent(Point.Empty, 1);
+        });
+        var firstDispose = Task.CompletedTask;
+        var secondDispose = Task.CompletedTask;
+        try
+        {
+            engine.Start(Configuration(ClickMode.Speed));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            firstDispose = engine.DisposeAsync().AsTask();
+            secondDispose = engine.DisposeAsync().AsTask();
+            Assert(!firstDispose.IsCompleted && !secondDispose.IsCompleted,
+                "Concurrent disposal completed while a click was still running.");
+
+            var startRejected = false;
+            try
+            {
+                engine.Start(Configuration(ClickMode.Speed));
+            }
+            catch (ObjectDisposedException)
+            {
+                startRejected = true;
+            }
+            Assert(startRejected, "Engine accepted new work while disposal was waiting.");
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(firstDispose, secondDispose).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        Assert(!engine.IsRunning, "Concurrent disposal left a worker running.");
+    }
+
     private static async Task<SessionEndReason?> Finish(ClickConfiguration configuration, Func<ClickConfiguration, ClickResult> click)
     {
         var stopped = Signal();
@@ -261,6 +317,27 @@ internal static class EngineChecks
         if (!condition)
         {
             throw new InvalidOperationException(message);
+        }
+    }
+
+    private sealed class RecordingTimeProvider : TimeProvider
+    {
+        private long _timestamp;
+
+        public TaskCompletionSource<TimeSpan> FirstDelay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+
+        public void Advance(TimeSpan elapsed) => Interlocked.Add(ref _timestamp, elapsed.Ticks);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            // The checks inspect the first delay and cancel it before any timer fires.
+            var timer = System.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            FirstDelay.TrySetResult(dueTime);
+            return timer;
         }
     }
 }

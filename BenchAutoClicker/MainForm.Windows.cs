@@ -35,6 +35,18 @@ internal sealed partial class MainForm
         Theme.ApplyTo(this);
     }
 
+    /// <summary>
+    /// Shown in the status line after a restart from an update. A message box is not used: started by
+    /// the exiting previous version, the new process may not get the foreground and the box can be lost.
+    /// </summary>
+    internal void ShowUpdatedNotice()
+    {
+        ShowMainSettings();
+        if (_closing || IsDisposed) return;
+        _nextEventLabel.Text = AppStrings.Format("Обновлено до версии {0}", "Updated to version {0}", AppUpdater.CurrentVersion);
+        StartupLog.Write($"Update to {AppUpdater.CurrentVersion} completed");
+    }
+
     internal void ShowMainSettings()
     {
         if (_closing || IsDisposed)
@@ -87,16 +99,25 @@ internal sealed partial class MainForm
     private void RefreshShell()
     {
         _trayController?.Refresh();
-        if (_settingsButton is not null)
+        if (_settingsButton is not null && _settingsButton.AccessibleName !=
+            AppStrings.T("Настройки приложения", "Application settings"))
         {
             _settingsButton.AccessibleName = AppStrings.T("Настройки приложения", "Application settings");
             _toolTip.SetToolTip(_settingsButton, _settingsButton.AccessibleName);
         }
     }
 
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        UpdateDisplayTimer();
+        if (!_closing && Visible && _statusPill is not null) RefreshSession();
+    }
+
     private async void ShowApplicationPreferences()
     {
         if (_preferencesOpen || _closing) return;
+        var requested = PreferencesAction.None;
         _preferencesOpen = true;
         RequestImmediateStop();
         await _transition.WaitAsync();
@@ -122,7 +143,9 @@ internal sealed partial class MainForm
             }
             using var dialog = new PreferencesForm(new AppPreferences(_preferences.Language,
                 launchAtLogin, _preferences.TrayMode, _hotkeys), CheckHotkeyAvailability);
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var dialogResult = dialog.ShowDialog(this);
+            requested = dialog.RequestedAction;
+            if (dialogResult != DialogResult.OK) return;
             try
             {
                 ApplyAppPreferences(dialog.Result);
@@ -138,13 +161,82 @@ internal sealed partial class MainForm
             _preferencesOpen = false;
             ResumeHotkeys();
             _transition.Release();
+            // The dialog closes with Cancel for these actions, which returns from the try block above,
+            // so they are queued here: code after finally would never run.
+            if (requested != PreferencesAction.None && !_closing)
+            {
+                BeginInvoke(() =>
+                {
+                    if (requested == PreferencesAction.CheckUpdates) ShowUpdates();
+                    else ShowUninstall();
+                });
+            }
+        }
+    }
+
+    internal void ShowUpdates()
+    {
+        var restart = false;
+        RunMaintenanceDialog(() =>
+        {
+            using var updates = new UpdateForm();
+            updates.ShowDialog(this);
+            restart = updates.RestartRequested;
+        });
+        if (restart) ExitApplication();
+    }
+
+    private void ShowUninstall()
+    {
+        if (!_persistSettings) return;
+        var confirmed = false;
+        var deleteData = false;
+        RunMaintenanceDialog(() =>
+        {
+            using var dialog = new UninstallForm(_macroLibrary);
+            confirmed = dialog.ShowDialog(this) == DialogResult.OK;
+            deleteData = dialog.DeleteData;
+        });
+        if (!confirmed) return;
+        RequestImmediateStop();
+        try
+        {
+            AppUninstaller.Run(deleteData);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            MessageBox.Show(this, exception.Message, "Bench Auto Clicker", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        ExitApplication();
+    }
+
+    /// <summary>Shows a dialog with clicking stopped and global shortcuts paused, like the settings window.</summary>
+    private void RunMaintenanceDialog(Action show)
+    {
+        if (_closing || _preferencesOpen) return;
+        _preferencesOpen = true;
+        RequestImmediateStop();
+        SuspendHotkeys();
+        try
+        {
+            show();
+        }
+        finally
+        {
+            _preferencesOpen = false;
+            ResumeHotkeys();
         }
     }
 
     internal void ApplyAppPreferences(AppPreferences preferences)
     {
         var previousHotkeys = _hotkeys;
-        if (!TryApplyHotkeySettings(preferences.Hotkeys ?? _hotkeys, out var error))
+        var requestedHotkeys = preferences.Hotkeys ?? _hotkeys;
+        if (!requestedHotkeys.TryValidate(out requestedHotkeys, out var error))
+            throw new InvalidOperationException(error);
+        var hotkeysChanged = requestedHotkeys != previousHotkeys;
+        if (hotkeysChanged && !TryApplyHotkeySettings(requestedHotkeys, out error))
             throw new InvalidOperationException(error);
         // Tests use persistSettings:false and can exercise the complete UI without touching HKCU.
         try
@@ -156,7 +248,8 @@ internal sealed partial class MainForm
         }
         catch (InvalidOperationException exception)
         {
-            TryApplyHotkeySettings(previousHotkeys, out var rollbackError);
+            var rollbackError = string.Empty;
+            if (hotkeysChanged) TryApplyHotkeySettings(previousHotkeys, out rollbackError);
             throw new InvalidOperationException(exception.Message + (string.IsNullOrEmpty(rollbackError) ? string.Empty : " " + rollbackError), exception);
         }
         _preferences.Language = AppStrings.NormalizeLanguage(preferences.Language);

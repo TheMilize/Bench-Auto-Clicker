@@ -6,7 +6,8 @@ public enum ClickMode
 {
     Speed,
     RandomInterval,
-    Burst
+    Burst,
+    Macro
 }
 
 public enum MouseAction
@@ -37,12 +38,14 @@ public sealed record ClickConfiguration(
     double BurstPauseSeconds,
     IntPtr ExcludedWindowHandle,
     long MaxClicks = 0,
-    double MaxDurationSeconds = 0);
+    double MaxDurationSeconds = 0,
+    MacroRunOptions? Macro = null);
 
 public enum SessionEndReason
 {
     ClickLimit,
-    DurationLimit
+    DurationLimit,
+    MacroCompleted
 }
 
 internal readonly record struct ClickResult(bool WasSent, bool WasBlocked, Point Position, int PhysicalClickCount)
@@ -79,6 +82,13 @@ public sealed class UserPreferences
     public string SpeedHotkey { get; set; } = "Ctrl+Shift+1";
     public string RandomHotkey { get; set; } = "Ctrl+Shift+2";
     public string BurstHotkey { get; set; } = "Ctrl+Shift+3";
+    public string MacroHotkey { get; set; } = "Ctrl+Shift+4";
+    public string? SelectedMacro { get; set; }
+    public int MacroRepeat { get; set; } = 1;
+    public int MacroSpeedPercent { get; set; } = 100;
+    public int MacroHumanizePercent { get; set; }
+    public bool RecordMouseMoves { get; set; }
+    public bool RecordTiming { get; set; } = true;
     public long MaxClicks { get; set; }
     public double MaxDurationSeconds { get; set; }
     public int WindowWidth { get; set; } = 760;
@@ -166,6 +176,15 @@ public static class ClickConfigurationValidator
                     configuration.RandomMinimumSeconds,
                     configuration.RandomMaximumSeconds);
                 break;
+            case ClickMode.Macro:
+                if (configuration.Macro is not { } macro ||
+                    macro.Repeat is < 0 or > 1_000_000 ||
+                    !double.IsFinite(macro.Speed) || macro.Speed is < 0.1 or > 10 ||
+                    !double.IsFinite(macro.Humanize) || macro.Humanize is < 0 or > 0.5)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(configuration));
+                }
+                break;
             case ClickMode.Burst:
                 if (configuration.BurstClickCount is < 1 or > 500 ||
                     !double.IsFinite(configuration.BurstPauseSeconds) ||
@@ -181,12 +200,31 @@ public static class ClickConfigurationValidator
 
 public static class NumberText
 {
+    private static readonly string[] InfinityWords = ["∞", "inf", "infinity", "бесконечно", "без лимита", "нет", "no", "none", "-"];
+
+    /// <summary>True when the text asks for "no limit": empty, ∞ or a word like "бесконечно".</summary>
+    public static bool IsUnlimited(string? text)
+    {
+        var trimmed = (text ?? string.Empty).Trim();
+        return trimmed.Length == 0 || InfinityWords.Any(word => trimmed.Equals(word, StringComparison.OrdinalIgnoreCase));
+    }
+
     public static bool TryParse(string text, out decimal value)
     {
         var normalized = (text ?? string.Empty)
             .Trim()
             .Replace(" ", string.Empty, StringComparison.Ordinal)
+            .Replace("\u00A0", string.Empty, StringComparison.Ordinal)
+            .Replace("\u202F", string.Empty, StringComparison.Ordinal)
+            .Replace('−', '-')
             .Replace(',', '.');
+        // Accept a unit after the number, as shown in tooltips and labels: "30 с", "5 CPS", "200ms", "10%".
+        var end = 0;
+        while (end < normalized.Length && (char.IsAsciiDigit(normalized[end]) || normalized[end] is '.' or '-' or '+')) end++;
+        if (end > 0 && end < normalized.Length && normalized[end..].All(ch => char.IsLetter(ch) || ch == '%'))
+        {
+            normalized = normalized[..end];
+        }
         return decimal.TryParse(
             normalized,
             System.Globalization.NumberStyles.AllowLeadingSign |

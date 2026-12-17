@@ -108,13 +108,7 @@ internal static class NativeInterop
             return ClickResult.Blocked(target);
         }
 
-        var inputs = new List<INPUT>(8);
         var moved = target != original;
-        if (moved)
-        {
-            inputs.Add(CreateMove(target));
-        }
-
         var (down, up, physicalClicks) = configuration.MouseAction switch
         {
             MouseAction.Right => (MouseEventRightDown, MouseEventRightUp, 1),
@@ -123,25 +117,30 @@ internal static class NativeInterop
             _ => (MouseEventLeftDown, MouseEventLeftUp, 1)
         };
 
-        inputs.Add(CreateButton(down));
-        inputs.Add(CreateButton(up));
+        var inputs = new INPUT[physicalClicks * 2 + (moved ? 2 : 0)];
+        var index = 0;
+        if (moved)
+        {
+            inputs[index++] = CreateMove(target);
+        }
+        inputs[index++] = CreateButton(down);
+        inputs[index++] = CreateButton(up);
         if (configuration.MouseAction == MouseAction.DoubleLeft)
         {
-            inputs.Add(CreateButton(down));
-            inputs.Add(CreateButton(up));
+            inputs[index++] = CreateButton(down);
+            inputs[index++] = CreateButton(up);
         }
 
         if (moved)
         {
-            inputs.Add(CreateMove(original));
+            inputs[index] = CreateMove(original);
         }
 
-        var inputArray = inputs.ToArray();
-        var sent = SendInput((uint)inputArray.Length, inputArray, Marshal.SizeOf<INPUT>());
-        if (sent != (uint)inputArray.Length)
+        var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        if (sent != (uint)inputs.Length)
         {
             var error = Marshal.GetLastWin32Error();
-            RecoverAfterPartialInput(inputArray, sent, down, up, moved, original);
+            RecoverAfterPartialInput(inputs, sent, down, up, moved, original);
             throw new Win32Exception(error, ErrorText(
                 "Windows не приняла команду клика. Возможно, целевое окно запущено от администратора.",
                 "Windows did not accept the click. The target app may be running as administrator."));

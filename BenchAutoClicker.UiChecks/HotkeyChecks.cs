@@ -110,6 +110,7 @@ internal static class HotkeyChecks
             var originalMode = (ClickMode)Field("_selectedMode");
             var preferences = (UserPreferences)Field("_preferences");
             var originalLanguage = preferences.Language;
+            var originalStartup = preferences.LaunchAtLogin;
             var delay = (NumberBox)Field("_startDelay");
             var limit = (NumberBox)Field("_maxClicks");
             var duration = (NumberBox)Field("_maxDuration");
@@ -120,7 +121,7 @@ internal static class HotkeyChecks
             var oldTarget = target.SelectedIndex;
             var engine = (ClickEngine)Field("_engine");
             var custom = new HotkeySettings("Ctrl+Alt+Shift+F13", "Ctrl+Alt+Shift+F14",
-                "Ctrl+Alt+Shift+F15", "Ctrl+Alt+Shift+F16");
+                "Ctrl+Alt+Shift+F15", "Ctrl+Alt+Shift+F16", "Ctrl+Alt+Shift+F17");
             try
             {
                 await (Task)Call("EmergencyStopAsync")!;
@@ -206,6 +207,11 @@ internal static class HotkeyChecks
                     Call("ResumeHotkeys");
                     Check(!(bool)Field("_toggleHotKeyRegistered") && !Dispatch(1, custom.Toggle),
                         "An unavailable binding is honestly marked local and ignores global messages");
+                    Check(Call("CheckHotkeyAvailability", custom) is null,
+                        "Unchanged shortcuts allow startup settings even when a shortcut is occupied");
+                    main.ApplyAppPreferences(new AppPreferences(preferences.Language, true, false, custom));
+                    Check(preferences.LaunchAtLogin && !(bool)Field("_toggleHotKeyRegistered"),
+                        "Applying startup settings preserves an unchanged local shortcut fallback");
                     KeyEvent("MainFormKeyUp", custom.Toggle);
                     KeyEvent("MainFormKeyDown", custom.Toggle);
                     await WaitForAsync(() => engine.IsRunning);
@@ -235,6 +241,7 @@ internal static class HotkeyChecks
                 await (Task)Call("EmergencyStopAsync")!;
                 if ((bool)Field("_hotkeysSuspended")) Call("ResumeHotkeys");
                 TryApply(original, out _);
+                preferences.LaunchAtLogin = originalStartup;
                 delay.Value = oldDelay;
                 limit.Value = oldLimit;
                 duration.Value = oldDuration;

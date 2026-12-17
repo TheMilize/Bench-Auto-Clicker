@@ -59,6 +59,7 @@ internal sealed partial class MainForm : BufferedForm
     private TableLayoutPanel _brandLayout = null!;
     private Label _sessionTime = null!;
     private RoundedButton[] _presetButtons = [];
+    private TableLayoutPanel? _presetStrip;
     private SessionProgressBar _sessionProgress = null!;
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
     private string? _completionMessage;
@@ -111,7 +112,12 @@ internal sealed partial class MainForm : BufferedForm
         }
         AppStrings.SetLanguage(_preferences.Language);
         _hotkeys = new HotkeySettings(_preferences.ToggleHotkey, _preferences.SpeedHotkey,
-            _preferences.RandomHotkey, _preferences.BurstHotkey).Normalize();
+            _preferences.RandomHotkey, _preferences.BurstHotkey, _preferences.MacroHotkey ?? HotkeySettings.Defaults.Macro).Normalize();
+        // Diagnostics use an isolated library so they never read or change the user's macros.
+        _macroLibrary = persistSettings
+            ? new MacroLibrary()
+            : new MacroLibrary(Path.Combine(Path.GetTempPath(), "BenchAutoClicker-checks", Environment.ProcessId.ToString(), "Macros"));
+        if (persistSettings) _macroLibrary.SeedIfEmpty();
         _speedCps = CreateNumber(0.2m, 50, 5, 0.2m, 1, " CPS");
         _speedIntervalMs = CreateNumber(20, 5000, 200, 10, 0, AppStrings.T(" мс"));
         _randomMinimum = CreateNumber(0.1m, 3600, 1, 0.5m, 1, AppStrings.T(" с"));
@@ -125,6 +131,10 @@ internal sealed partial class MainForm : BufferedForm
         _maxDuration = CreateNumber(0, 86400, 0, 10, 0, AppStrings.T(" с"));
         _mouseAction = CreateComboBox([AppStrings.T("Левая кнопка"), AppStrings.T("Правая кнопка"), AppStrings.T("Средняя кнопка"), AppStrings.T("Двойной левый")]);
         _targetMode = CreateComboBox([AppStrings.T("За курсором"), AppStrings.T("Фиксированная")]);
+        _macroSelect = CreateComboBox([AppStrings.T("Нет макросов")]);
+        _macroRepeat = CreateNumber(0, 1_000_000, 1, 1, 0, AppStrings.T(" раз"));
+        _macroSpeed = CreateNumber(10, 1000, 100, 10, 0, " %");
+        _macroHumanize = CreateNumber(0, 50, 0, 5, 0, " %");
         _alwaysOnTop = new ToggleSwitch
         {
             Text = AppStrings.T("Поверх окон"),
@@ -155,6 +165,7 @@ internal sealed partial class MainForm : BufferedForm
         _mouseAction.ReplaceItems([AppStrings.T("Левая кнопка"), AppStrings.T("Правая кнопка"),
             AppStrings.T("Средняя кнопка"), AppStrings.T("Двойной левый")]);
         _targetMode.ReplaceItems([AppStrings.T("За курсором"), AppStrings.T("Фиксированная")]);
+        RefreshMacroList(SelectedMacroName);
         _alwaysOnTop.Text = AppStrings.T("Поверх окон");
         _resetPointButton.AccessibleName = AppStrings.T("Сбросить точку и использовать центр экрана");
         if (_completionMessage is not null)
@@ -162,7 +173,8 @@ internal sealed partial class MainForm : BufferedForm
             _completionMessage = AppStrings.T(_completionMessage);
         }
         foreach (var number in new[] { _speedCps, _speedIntervalMs, _randomMinimum, _randomMaximum,
-                     _burstCount, _burstCps, _burstPause, _jitterRadius, _startDelay, _maxClicks, _maxDuration })
+                     _burstCount, _burstCps, _burstPause, _jitterRadius, _startDelay, _maxClicks, _maxDuration,
+                     _macroRepeat, _macroSpeed, _macroHumanize })
         {
             number.Value = number.Value;
         }
@@ -205,7 +217,7 @@ internal sealed partial class MainForm : BufferedForm
     private void BuildWindow()
     {
         SuspendLayout();
-        Text = "Bench Auto Clicker 2.2.0";
+        Text = $"Bench Auto Clicker {AppUpdater.CurrentVersion}"; // From the assembly, so an update can never show a stale number.
         Icon = BrandAssets.LoadIcon();
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -298,7 +310,7 @@ internal sealed partial class MainForm : BufferedForm
         _brandTitle = CreateLabel("Bench Auto Clicker", 15F, FontStyle.Bold, Theme.Text);
         _brandTitle.Dock = DockStyle.Fill;
         _brandTitle.TextAlign = ContentAlignment.MiddleLeft;
-        _hotKeyHelpLabel = CreateLabel(AppStrings.T("АВТОМАТИЗАЦИЯ ПОД КОНТРОЛЕМ · v2.0"), 7.4F, FontStyle.Regular, Theme.Muted);
+        _hotKeyHelpLabel = CreateLabel(AppStrings.T("АВТОМАТИЗАЦИЯ ПОД КОНТРОЛЕМ · v2.4"), 7.4F, FontStyle.Regular, Theme.Muted);
         _hotKeyHelpLabel.Dock = DockStyle.Fill;
         brand.Controls.Add(_brandTitle, 0, 0);
         brand.Controls.Add(_hotKeyHelpLabel, 0, 1);
@@ -332,24 +344,26 @@ internal sealed partial class MainForm : BufferedForm
         var strip = new BufferedTableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 5,
+            ColumnCount = 7,
             RowCount = 1,
             BackColor = Theme.Window,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
-        strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333F));
-        strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
-        strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.334F));
-        strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
-        strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333F));
+        for (var column = 0; column < 7; column++)
+        {
+            strip.ColumnStyles.Add(column % 2 == 0
+                ? new ColumnStyle(SizeType.Percent, 25F)
+                : new ColumnStyle(SizeType.Absolute, 6));
+        }
         strip.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         _modeButtons =
         [
             CreateModeButton(AppStrings.T("Скорость"), ClickMode.Speed),
             CreateModeButton(AppStrings.T("Случайно"), ClickMode.RandomInterval),
-            CreateModeButton(AppStrings.T("Серии"), ClickMode.Burst)
+            CreateModeButton(AppStrings.T("Серии"), ClickMode.Burst),
+            CreateModeButton(AppStrings.T("Макросы"), ClickMode.Macro)
         ];
         for (var index = 0; index < _modeButtons.Length; index++)
         {
@@ -396,7 +410,7 @@ internal sealed partial class MainForm : BufferedForm
         layout.Controls.Add(_modeSubtitle, 0, 1);
         layout.Controls.Add(_modeHost, 0, 2);
         layout.Controls.Add(BuildPresets(), 0, 3);
-        _modeViews = [BuildSpeedView(), BuildRandomView(), BuildBurstView()];
+        _modeViews = [BuildSpeedView(), BuildRandomView(), BuildBurstView(), BuildMacroView()];
         foreach (var view in _modeViews)
         {
             view.Dock = DockStyle.Fill;
@@ -422,11 +436,13 @@ internal sealed partial class MainForm : BufferedForm
             BackColor = Theme.Card,
             Margin = Padding.Empty,
             Padding = new Padding(0, 4, 0, 0),
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1
         };
         strip.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        _presetButtons = new RoundedButton[3];
+        _presetStrip = strip;
+        // The fourth button exists only in Macro mode ("repeat until stopped").
+        _presetButtons = new RoundedButton[4];
         for (var index = 0; index < _presetButtons.Length; index++)
         {
             strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3));
@@ -434,7 +450,7 @@ internal sealed partial class MainForm : BufferedForm
             var button = new RoundedButton
             {
                 Dock = DockStyle.Fill,
-                Margin = new Padding(0, 0, index < 2 ? 6 : 0, 0),
+                Margin = new Padding(0, 0, 6, 0),
                 FillColor = Theme.Input,
                 HoverColor = Theme.CardHover,
                 Font = new Font("Segoe UI", 7.8F),
@@ -455,6 +471,9 @@ internal sealed partial class MainForm : BufferedForm
         }
         switch (_selectedMode)
         {
+            case ClickMode.Macro:
+                ApplyMacroPreset(preset);
+                break;
             case ClickMode.Speed:
                 _speedCps.Value = new decimal[] { 1, 5, 20 }[preset];
                 break;
@@ -477,14 +496,45 @@ internal sealed partial class MainForm : BufferedForm
         {
             ClickMode.RandomInterval => new[] { AppStrings.T("1–15 с"), AppStrings.T("3–8 с"), AppStrings.T("0,5–2 с") },
             ClickMode.Burst => new[] { "3 × 5 CPS", "5 × 10 CPS", "10 × 20 CPS" },
+            // Four buttons share the row: keep captions short enough for the 360 px layout.
+            ClickMode.Macro => new[] { AppStrings.T("Редактор", "Editor"), AppStrings.T("● Запись"), AppStrings.T("Добавить", "Add"),
+                _hotkeys.Toggle.Length <= 4
+                    ? AppStrings.Format("∞ До {0}", "∞ Until {0}", _hotkeys.Toggle)
+                    : AppStrings.T("∞ Повтор", "∞ Loop") },
             _ => new[] { AppStrings.T("1 CPS · Тихо"), AppStrings.T("5 CPS · Баланс"), AppStrings.T("20 CPS · Быстро") }
         };
+        var count = labels.Length;
+        if (_presetStrip is { } strip && _presetButtons[3].Visible != (count == 4))
+        {
+            strip.SuspendLayout();
+            for (var column = 0; column < 4; column++)
+            {
+                strip.ColumnStyles[column] = column < count
+                    ? new ColumnStyle(SizeType.Percent, 100F / count)
+                    : new ColumnStyle(SizeType.Absolute, 0);
+            }
+            _presetButtons[3].Visible = count == 4;
+            strip.ResumeLayout(true);
+        }
+        var tips = _selectedMode == ClickMode.Macro
+            ? new[]
+            {
+                AppStrings.T("Открыть редактор и библиотеку макросов", "Open the macro editor and library"),
+                AppStrings.T("Записать новый макрос (F8 — стоп записи)", "Record a new macro (F8 stops recording)"),
+                AppStrings.T("Добавить макрос из файла (.bmacro или .txt), например присланный другом", "Add a macro from a file (.bmacro or .txt), for example one a friend sent"),
+                AppStrings.Format("Повторять макрос без конца, пока снова не нажата {0}", "Repeat the macro until {0} is pressed again", _hotkeys.Toggle)
+            }
+            : null;
         for (var index = 0; index < _presetButtons.Length; index++)
         {
+            _toolTip?.SetToolTip(_presetButtons[index], tips?[index]);
+            _presetButtons[index].Margin = new Padding(0, 0, index < count - 1 ? 6 : 0, 0);
+            if (index >= count) continue;
             _presetButtons[index].Text = labels[index];
             _presetButtons[index].Selected = _selectedMode switch
             {
                 ClickMode.Speed => Math.Abs(_speedIntervalMs.Value - new decimal[] { 1000, 200, 50 }[index]) < 0.01m,
+                ClickMode.Macro => index == 3 && _macroRepeat.Value == 0,
                 ClickMode.RandomInterval => _randomMinimum.Value == new decimal[] { 1, 3, 0.5m }[index] &&
                                             _randomMaximum.Value == new decimal[] { 15, 8, 2 }[index],
                 _ => _burstCount.Value == new decimal[] { 3, 5, 10 }[index] &&
@@ -507,7 +557,13 @@ internal sealed partial class MainForm : BufferedForm
         AppStrings.SetToolTip(_toolTip, _maxDuration, AppStrings.T("0 — без лимита. Время отсчитывается после задержки запуска."));
         AppStrings.SetToolTip(_toolTip, _speedIntervalMs, AppStrings.T("Точный интервал между кликами. Ввод с клавиатуры или перетаскивание дорожки."));
         AppStrings.SetToolTip(_toolTip, _captureButton, AppStrings.T("F7 сохраняет позицию курсора. Без точки используется центр экрана."));
-        var glyphs = new[] { "\uE945", "\uE8B1", "\uE8FD" };
+        _macroRepeat.ZeroText = "∞";
+        _macroSpeed.ShowProgressTrack = true;
+        _macroHumanize.ShowProgressTrack = true;
+        AppStrings.SetToolTip(_toolTip, _macroRepeat, AppStrings.T("Сколько раз выполнить макрос. 0 — бесконечно, до F6 или лимита."));
+        AppStrings.SetToolTip(_toolTip, _macroSpeed, AppStrings.T("Множитель всех пауз: 200% — вдвое быстрее, 50% — вдвое медленнее."));
+        AppStrings.SetToolTip(_toolTip, _macroHumanize, AppStrings.T("Случайно удлиняет или укорачивает каждую паузу — движения выглядят естественнее."));
+        var glyphs = new[] { "\uE945", "\uE8B1", "\uE8FD", "\uE765" };
         for (var index = 0; index < _modeButtons.Length; index++)
         {
             _modeButtons[index].IconGlyph = glyphs[index];
@@ -517,14 +573,16 @@ internal sealed partial class MainForm : BufferedForm
             _saveTimer.Stop();
             if (!IsBusy && !_closing)
             {
-                SavePreferences();
+                SavePreferences(commitInputs: false);
             }
         };
         foreach (var number in new[] { _speedCps, _speedIntervalMs, _randomMinimum, _randomMaximum,
-                     _burstCount, _burstCps, _burstPause, _jitterRadius, _startDelay, _maxClicks, _maxDuration })
+                     _burstCount, _burstCps, _burstPause, _jitterRadius, _startDelay, _maxClicks, _maxDuration,
+                     _macroRepeat, _macroSpeed, _macroHumanize })
         {
             number.ValueChanged += (_, _) => SettingsChanged();
         }
+        _macroSelect.SelectedIndexChanged += (_, _) => SettingsChanged();
         _mouseAction.SelectedIndexChanged += (_, _) => SettingsChanged();
         _targetMode.SelectedIndexChanged += (_, _) => SettingsChanged();
         _alwaysOnTop.CheckedChanged += (_, _) => SettingsChanged();
@@ -680,6 +738,15 @@ internal sealed partial class MainForm : BufferedForm
         }
 
         _speedCps.ValueChanged += (_, _) => UpdateIntervalFromCps();
+        // Keep the random range valid instead of refusing to start later.
+        _randomMinimum.ValueChanged += (_, _) =>
+        {
+            if (_randomMinimum.Value > _randomMaximum.Value) _randomMaximum.Value = _randomMinimum.Value;
+        };
+        _randomMaximum.ValueChanged += (_, _) =>
+        {
+            if (_randomMaximum.Value < _randomMinimum.Value) _randomMinimum.Value = _randomMaximum.Value;
+        };
         _speedIntervalMs.ValueChanged += (_, _) => UpdateCpsFromInterval();
         _targetMode.SelectedIndexChanged += (_, _) => UpdateTargetUi();
         _alwaysOnTop.CheckedChanged += (_, _) => TopMost = _alwaysOnTop.Checked;
@@ -687,6 +754,9 @@ internal sealed partial class MainForm : BufferedForm
         _resetPointButton.Click += (_, _) => ResetPoint();
         _startButton.Click += async (_, _) => await ToggleRunningAsync();
         KeyDown += MainFormKeyDown;
+        AllowDrop = true;
+        DragEnter += MainFormDragEnter;
+        DragDrop += MainFormDragDrop;
         KeyUp += MainFormKeyUp;
 
         _engine.ClickCompleted += EngineClickCompleted;
@@ -695,14 +765,18 @@ internal sealed partial class MainForm : BufferedForm
         _engine.SessionCompleted += reason => PostRunToUi(() =>
         {
             _limitCompleted = true;
-            _completionMessage = reason == SessionEndReason.ClickLimit
-                ? AppStrings.T("Лимит кликов выполнен")
-                : AppStrings.T("Лимит времени выполнен");
+            _completionMessage = reason switch
+            {
+                SessionEndReason.ClickLimit => AppStrings.T("Лимит кликов выполнен"),
+                SessionEndReason.MacroCompleted => AppStrings.T("Макрос выполнен"),
+                _ => AppStrings.T("Лимит времени выполнен")
+            };
         });
+        _engine.MacroProgress += EngineMacroProgress;
+        _engine.MacroStatus += EngineMacroStatus;
         _engine.Stopped += EngineStopped;
 
         _displayTimer.Tick += (_, _) => RefreshSession();
-        _displayTimer.Start();
         SystemEvents.PowerModeChanged += SystemPowerModeChanged;
         SystemEvents.SessionSwitch += SystemSessionSwitch;
     }
@@ -738,6 +812,10 @@ internal sealed partial class MainForm : BufferedForm
             : 0);
         _mouseAction.SelectedIndex = Math.Clamp((int)_preferences.MouseAction, 0, _mouseAction.Items.Count - 1);
         _targetMode.SelectedIndex = Math.Clamp((int)_preferences.TargetMode, 0, _targetMode.Items.Count - 1);
+        SetNumber(_macroRepeat, _preferences.MacroRepeat);
+        SetNumber(_macroSpeed, _preferences.MacroSpeedPercent);
+        SetNumber(_macroHumanize, _preferences.MacroHumanizePercent);
+        RefreshMacroList(_preferences.SelectedMacro);
         _alwaysOnTop.Checked = _preferences.AlwaysOnTop;
         TopMost = _preferences.AlwaysOnTop;
         SelectMode(_selectedMode);
@@ -762,6 +840,9 @@ internal sealed partial class MainForm : BufferedForm
             ClickMode.Burst => (
                 AppStrings.T("Клики сериями"),
                 AppStrings.T("Короткая серия → пауза → повтор")),
+            ClickMode.Macro => (
+                AppStrings.T("Макросы"),
+                AppStrings.T("Сочетания клавиш, текст, мышь, циклы и условия")),
             _ => (
                 AppStrings.T("Постоянная скорость"),
                 AppStrings.T("Ровный темп от 0,2 до 50 кликов в секунду"))
@@ -781,6 +862,7 @@ internal sealed partial class MainForm : BufferedForm
             _modeHost.ResumeLayout(true);
         }
         RefreshPresets();
+        UpdateModeSpecificControls();
         QueueLayoutRefresh();
     }
 
@@ -850,6 +932,7 @@ internal sealed partial class MainForm : BufferedForm
         _sessionCounter.Text = "0";
         _sessionTime.Text = "00:00 · 0 CPS";
         _helperLabel.ForeColor = Theme.Muted;
+        ResetMacroProgress();
         ToggleSettings(false);
         _startButton.ApplyState(true);
 
@@ -861,9 +944,9 @@ internal sealed partial class MainForm : BufferedForm
             for (var remaining = delaySeconds; remaining > 0; remaining--)
             {
                 _countdownRemaining = remaining;
-                SetRunState(AppRunState.Countdown);
                 _nextEventLabel.Text = AppStrings.Format("Старт через {0} с", "Starting in {0} s", remaining);
                 _helperLabel.Text = AppStrings.T("Переключитесь в нужное окно");
+                SetRunState(AppRunState.Countdown);
                 await Task.Delay(TimeSpan.FromSeconds(1), countdownToken);
             }
 
@@ -886,16 +969,20 @@ internal sealed partial class MainForm : BufferedForm
 
             _sessionActive = true;
             _engineStartedForSession = true;
-            SetRunState(AppRunState.Running);
             if (_selectedMode == ClickMode.Speed)
             {
                 _nextEventLabel.Text = AppStrings.Format("Интервал: {0:0} мс", "Interval: {0:0} ms", _speedIntervalMs.Value);
+            }
+            else if (_selectedMode == ClickMode.Macro)
+            {
+                _nextEventLabel.Text = AppStrings.T("Макрос запущен");
             }
             else
             {
                 _nextEventLabel.Text = AppStrings.T("Планируется первый клик…");
             }
             _helperLabel.Text = BuildSessionHint();
+            SetRunState(AppRunState.Running);
         }
         catch (OperationCanceledException)
         {
@@ -906,11 +993,11 @@ internal sealed partial class MainForm : BufferedForm
                 return;
             }
 
-            SetRunState(AppRunState.Stopped);
             ToggleSettings(true);
             _startButton.ApplyState(false);
             _nextEventLabel.Text = AppStrings.T("Запуск отменён");
             _helperLabel.Text = AppStrings.T("Защита от кликов по Bench Auto Clicker включена");
+            SetRunState(AppRunState.Stopped);
         }
         catch (Exception exception)
         {
@@ -920,9 +1007,9 @@ internal sealed partial class MainForm : BufferedForm
             {
                 return;
             }
-            SetRunState(AppRunState.Stopped);
             ToggleSettings(true);
             _startButton.ApplyState(false);
+            SetRunState(AppRunState.Stopped);
             MessageBox.Show(exception.Message, "Bench Auto Clicker", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
@@ -944,13 +1031,13 @@ internal sealed partial class MainForm : BufferedForm
         _nextEventCaption = string.Empty;
         _sessionActive = false;
         RefreshSession();
-        SetRunState(AppRunState.Stopped);
         ToggleSettings(true);
         _startButton.ApplyState(false);
         _nextEventLabel.Text = message;
         _helperLabel.Text = _blockedClicks > 0
             ? AppStrings.Format("Заблокировано кликов по Bench Auto Clicker: {0}", "Blocked clicks on Bench Auto Clicker: {0}", _blockedClicks)
             : AppStrings.T("Защита от кликов по Bench Auto Clicker включена");
+        SetRunState(AppRunState.Stopped);
     }
 
     private ClickConfiguration? CreateConfiguration()
@@ -960,6 +1047,29 @@ internal sealed partial class MainForm : BufferedForm
         {
             ShowValidation(AppStrings.T("Не удалось зарегистрировать глобальную клавишу аварийной остановки. Закройте программу, которая перехватывает Ctrl+Shift+F6 и Ctrl+Shift+F12, затем перезапустите Bench Auto Clicker."));
             return null;
+        }
+
+        if (_selectedMode == ClickMode.Macro)
+        {
+            var macro = CreateMacroOptions();
+            return macro is null
+                ? null
+                : new ClickConfiguration(
+                    ClickMode.Macro,
+                    MouseAction.Left,
+                    TargetMode.Cursor,
+                    Point.Empty,
+                    0,
+                    (double)_speedIntervalMs.Value,
+                    (double)_randomMinimum.Value,
+                    (double)_randomMaximum.Value,
+                    (int)_burstCount.Value,
+                    (double)_burstCps.Value,
+                    (double)_burstPause.Value,
+                    Handle,
+                    (long)_maxClicks.Value,
+                    (double)_maxDuration.Value,
+                    macro);
         }
 
         if (_selectedMode == ClickMode.RandomInterval && _randomMinimum.Value > _randomMaximum.Value)
@@ -1054,7 +1164,7 @@ internal sealed partial class MainForm : BufferedForm
             ? AppStrings.Format("Точка X {0}, Y {1}. F7 — выбрать заново.", "Point X {0}, Y {1}. F7 saves a new point.", saved.X, saved.Y)
             : AppStrings.T("Точка не задана: центр экрана под курсором. F7 — сохранить точку."));
         _captureButton.ForeColor = _fixedPoint is null ? Theme.AccentText : Theme.Green;
-        _resetPointButton.Enabled = !IsBusy && _fixedPoint is not null;
+        _resetPointButton.Enabled = !IsBusy && _fixedPoint is not null && _selectedMode != ClickMode.Macro;
     }
 
     private void ResetPoint()
@@ -1152,11 +1262,11 @@ internal sealed partial class MainForm : BufferedForm
             _sessionActive = false;
             _nextEventAt = null;
             RefreshSession();
-            SetRunState(AppRunState.Stopped);
             ToggleSettings(true);
             _startButton.ApplyState(false);
             _nextEventLabel.Text = _completionMessage ?? AppStrings.T("Сессия завершена");
             _helperLabel.Text = AppStrings.Format("{0:N0} кликов · {1:mm\\:ss}", "{0:N0} clicks · {1:mm\\:ss}", _sessionClicks, _engine.Elapsed);
+            SetRunState(AppRunState.Stopped);
         });
     }
 
@@ -1206,6 +1316,7 @@ internal sealed partial class MainForm : BufferedForm
         }
         _sessionProgress.Active = _sessionActive;
         RefreshNextEvent();
+        RefreshMacroProgress();
         RefreshShell();
     }
 
@@ -1253,7 +1364,16 @@ internal sealed partial class MainForm : BufferedForm
     {
         _statusPill.State = state;
         _startButton.ApplyState(state != AppRunState.Stopped);
+        UpdateDisplayTimer();
         RefreshShell();
+    }
+
+    private void UpdateDisplayTimer()
+    {
+        if (_closing || _statusPill is null) return;
+        var interval = Visible && WindowState != FormWindowState.Minimized ? 100 : 500;
+        if (_displayTimer.Interval != interval) _displayTimer.Interval = interval;
+        _displayTimer.Enabled = _statusPill.State == AppRunState.Running;
     }
 
     private void ToggleSettings(bool enabled)
@@ -1279,15 +1399,16 @@ internal sealed partial class MainForm : BufferedForm
         _alwaysOnTop.Enabled = enabled;
         _captureButton.Enabled = enabled;
         _resetPointButton.Enabled = enabled && _fixedPoint is not null;
+        if (enabled) UpdateModeSpecificControls();
     }
 
-    private void SavePreferences()
+    private void SavePreferences(bool commitInputs = true)
     {
+        if (commitInputs) CommitNumberInputs();
         if (!_persistSettings)
         {
             return;
         }
-        CommitNumberInputs();
         _preferences.Mode = _selectedMode;
         _preferences.MouseAction = (MouseAction)_mouseAction.SelectedIndex;
         _preferences.TargetMode = (TargetMode)_targetMode.SelectedIndex;
@@ -1306,6 +1427,10 @@ internal sealed partial class MainForm : BufferedForm
         _preferences.MaxClicks = (long)_maxClicks.Value;
         _preferences.MaxDurationSeconds = (double)_maxDuration.Value;
         _preferences.AlwaysOnTop = _alwaysOnTop.Checked;
+        _preferences.SelectedMacro = SelectedMacroName ?? _preferences.SelectedMacro;
+        _preferences.MacroRepeat = (int)_macroRepeat.Value;
+        _preferences.MacroSpeedPercent = (int)_macroSpeed.Value;
+        _preferences.MacroHumanizePercent = (int)_macroHumanize.Value;
         _preferences.WindowWidth = (int)Math.Round(ClientSize.Width * (96D / DeviceDpi));
         _preferences.WindowHeight = (int)Math.Round(ClientSize.Height * (96D / DeviceDpi));
         _preferences.Language = AppStrings.Language;
@@ -1335,6 +1460,9 @@ internal sealed partial class MainForm : BufferedForm
         _startDelay.Commit();
         _maxClicks.Commit();
         _maxDuration.Commit();
+        _macroRepeat.Commit();
+        _macroSpeed.Commit();
+        _macroHumanize.Commit();
     }
 
     private void MainFormKeyDown(object? sender, KeyEventArgs eventArgs)
@@ -1378,6 +1506,7 @@ internal sealed partial class MainForm : BufferedForm
     protected override void OnResize(EventArgs eventArgs)
     {
         base.OnResize(eventArgs);
+        UpdateDisplayTimer();
         QueueLayoutRefresh();
         if (_shellConfigured && _preferences.TrayMode && WindowState == FormWindowState.Minimized)
         {
@@ -1471,11 +1600,11 @@ internal sealed partial class MainForm : BufferedForm
     {
         _nextEventAt = null;
         _nextEventCaption = string.Empty;
-        SetRunState(AppRunState.Stopped);
         ToggleSettings(true);
         _startButton.ApplyState(false);
         _nextEventLabel.Text = message;
         _helperLabel.Text = AppStrings.T("Клики не возобновятся автоматически");
+        SetRunState(AppRunState.Stopped);
     }
 
     private void UpdateHotKeyUi()
@@ -1503,7 +1632,7 @@ internal sealed partial class MainForm : BufferedForm
 
         for (var index = 0; index < _modeButtons.Length; index++)
         {
-            var shortcut = index switch { 1 => _hotkeys.Random, 2 => _hotkeys.Burst, _ => _hotkeys.Speed };
+            var shortcut = index switch { 1 => _hotkeys.Random, 2 => _hotkeys.Burst, 3 => _hotkeys.Macro, _ => _hotkeys.Speed };
             var local = _registeredHotkeys.ContainsKey(HotKeySpeed + index) ? string.Empty : AppStrings.T(" · только в окне", " · in app only");
             _toolTip.SetToolTip(_modeButtons[index], $"{TrayController.ModeCaption((ClickMode)index)} · {shortcut}{local}");
         }
@@ -1662,6 +1791,13 @@ internal sealed partial class MainForm : BufferedForm
                     _ => 2
                 });
                 ConfigureFooterLayout(profile != LayoutProfile.Wide);
+                // Four captions do not leave room for glyphs on a phone-width strip; keep the row consistent.
+                var glyphs = new[] { "\uE945", "\uE8B1", "\uE8FD", "\uE765" };
+                for (var index = 0; index < _modeButtons.Length; index++)
+                {
+                    _modeButtons[index].IconGlyph = profile == LayoutProfile.Phone ? string.Empty : glyphs[index];
+                    _modeButtons[index].Invalidate();
+                }
                 _brandLayout.RowStyles[0].Height = ScaleLogical(32);
                 UpdateHotKeyUi();
             }

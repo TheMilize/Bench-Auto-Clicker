@@ -11,5 +11,12 @@
     <Compile Include="..\BenchAutoClicker\Models.cs" Link="Models.cs" />
     <Compile Include="..\BenchAutoClicker\ClickEngine.cs" Link="ClickEngine.cs" />
     <Compile Include="..\BenchAutoClicker\NativeInterop.cs" Link="NativeInterop.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\MacroKeys.cs" Link="Macros\MacroKeys.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\MacroScript.cs" Link="Macros\MacroScript.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\MacroPlayer.cs" Link="Macros\MacroPlayer.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\MacroRecording.cs" Link="Macros\MacroRecording.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\MacroLibrary.cs" Link="Macros\MacroLibrary.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\MacroPackage.cs" Link="Macros\MacroPackage.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\NativeMacroInput.cs" Link="Macros\NativeMacroInput.cs" />
   </ItemGroup>
 </Project>

@@ -201,15 +201,19 @@ internal static class NativePaintChecks
                     continue;
                 }
                 var expected = TextColor(control);
+                // ClearType renders thin glyphs (icon fonts, small captions) a little short of the
+                // nominal color depending on their sub-pixel position. A pixel also counts as ink when
+                // it moved more than halfway from the surface toward the text color; a blank surface
+                // still has none.
+                var background = DominantColor(frame, rectangle);
+                var reach = Distance(background, expected) / 2;
                 var ink = 0;
                 for (var y = rectangle.Top; y < rectangle.Bottom && ink < 3; y++)
                 {
                     for (var x = rectangle.Left; x < rectangle.Right && ink < 3; x++)
                     {
-                        var pixel = frame.GetPixel(x, y);
-                        if (Math.Abs(pixel.R - expected.R) <= 42 &&
-                            Math.Abs(pixel.G - expected.G) <= 42 &&
-                            Math.Abs(pixel.B - expected.B) <= 42)
+                        var distance = Distance(frame.GetPixel(x, y), expected);
+                        if (distance <= 42 || (reach >= 42 && distance < reach))
                         {
                             ink++;
                         }
@@ -227,6 +231,23 @@ internal static class NativePaintChecks
             }
             report.Add($"PASS native frame {name}: visible captions and values painted without bitmap-print fallback");
         }
+    }
+
+    private static int Distance(Color first, Color second) => Math.Max(Math.Abs(first.R - second.R),
+        Math.Max(Math.Abs(first.G - second.G), Math.Abs(first.B - second.B)));
+
+    private static Color DominantColor(Bitmap frame, Rectangle rectangle)
+    {
+        var counts = new Dictionary<int, int>();
+        for (var y = rectangle.Top; y < rectangle.Bottom; y += 2)
+        {
+            for (var x = rectangle.Left; x < rectangle.Right; x += 2)
+            {
+                var key = frame.GetPixel(x, y).ToArgb();
+                counts[key] = counts.GetValueOrDefault(key) + 1;
+            }
+        }
+        return counts.Count == 0 ? Color.Black : Color.FromArgb(counts.MaxBy(pair => pair.Value).Key);
     }
 
     private static bool IsTextSurface(Control control) => control.Visible && control.Enabled &&
