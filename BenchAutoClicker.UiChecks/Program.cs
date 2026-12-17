@@ -12,6 +12,23 @@ internal static class Program
         Theme.RefreshFromWindows();
         var folder = args.FirstOrDefault() ?? Path.Combine("TestResults", "ui");
         Directory.CreateDirectory(folder);
+        if (args.Contains("--startup-only"))
+        {
+            var startupReport = new List<string>();
+            var exitCode = 0;
+            try
+            {
+                StartupTaskChecks.Run(folder, startupReport);
+            }
+            catch (Exception exception)
+            {
+                startupReport.Add("FAIL " + exception);
+                exitCode = 1;
+            }
+            File.WriteAllLines(Path.Combine(folder, "report.txt"), startupReport);
+            Console.WriteLine(string.Join(Environment.NewLine, startupReport));
+            return exitCode;
+        }
         var type = typeof(ClickConfiguration).Assembly.GetType("BenchAutoClicker.MainForm", true)!;
         using var form = new MainForm(new ClickEngine(configuration =>
             ClickResult.Sent(configuration.FixedPoint,
@@ -24,7 +41,7 @@ internal static class Program
             {
                 // Disable automatic persistence: diagnostics must not replace the user's settings.
                 ((System.Windows.Forms.Timer)Field("_saveTimer")).Stop();
-                if (!args.Contains("--shell-only") && !args.Contains("--native-only") && !args.Contains("--hotkeys-only"))
+                if (!args.Contains("--shell-only") && !args.Contains("--native-only") && !args.Contains("--hotkeys-only") && !args.Contains("--performance-only"))
                 {
                     var checks = new[] { (340, 800), (360, 800), (500, 680), (699, 680), (700, 620), (760, 620) };
                     foreach (var screen in Screen.AllScreens)
@@ -76,6 +93,37 @@ internal static class Program
                     EqualNumber("_burstCps", 10m);
                     EqualNumber("_burstPause", 3m);
                     report.Add("PASS speed/random/burst presets");
+                    Call("SelectMode", ClickMode.Macro);
+                    if (ControlField("_mouseAction").Enabled || ControlField("_jitterRadius").Enabled ||
+                        !ControlField("_maxDuration").Enabled)
+                    {
+                        throw new InvalidOperationException("Macro mode must disable pointer-only options and keep limits");
+                    }
+                    var loopButton = ((RoundedButton[])Field("_presetButtons")!)[3];
+                    var repeatBefore = ((NumberBox)ControlField("_macroRepeat")).Value;
+                    var startRepeat = repeatBefore == 0 ? 1m : repeatBefore;
+                    ((NumberBox)ControlField("_macroRepeat")).Value = startRepeat;
+                    Call("ApplyPreset", 3);
+                    EqualNumber("_macroRepeat", 0m);
+                    if (!loopButton.Visible || !loopButton.Selected)
+                    {
+                        throw new InvalidOperationException("Macro loop button must be visible and selected while repeating until stopped");
+                    }
+                    Call("ApplyPreset", 3);
+                    EqualNumber("_macroRepeat", startRepeat);
+                    ((NumberBox)ControlField("_macroRepeat")).Value = repeatBefore;
+                    report.Add("PASS macro '∞ until start/stop key' button toggles endless repeat and restores the count");
+                    Call("SelectMode", ClickMode.Speed);
+                    if (loopButton.Visible)
+                    {
+                        throw new InvalidOperationException("Macro loop button must be hidden outside macro mode");
+                    }
+                    if (!ControlField("_mouseAction").Enabled)
+                    {
+                        throw new InvalidOperationException("Pointer options stayed disabled after leaving macro mode");
+                    }
+                    report.Add("PASS macro mode disables pointer-only options and restores them on exit");
+                    NumberInputChecks.Run(form, report);
                     Call("ResetPoint");
                     if (Field("_fixedPoint") is not null)
                     {
@@ -129,10 +177,17 @@ internal static class Program
                 }
                 if (!args.Contains("--native-only"))
                 {
+                    await PerformanceChecks.RunAsync(form, report);
+                }
+                if (!args.Contains("--native-only") && !args.Contains("--performance-only"))
+                {
                     await HotkeyChecks.RunAsync(form, folder, report);
                 }
-                if (!args.Contains("--native-only") && !args.Contains("--hotkeys-only"))
+                if (!args.Contains("--native-only") && !args.Contains("--hotkeys-only") && !args.Contains("--performance-only"))
                 {
+                    await MacroEditorChecks.RunAsync(folder, report, CheckVisible);
+                    MaintenanceChecks.Run(folder, report, CheckVisible);
+                    await MaintenanceChecks.RunFlowAsync(form, report);
                     await WindowsFeatureChecks.RunAsync(form, folder, report, CheckVisible);
                 }
                 Console.WriteLine(string.Join(Environment.NewLine, report));

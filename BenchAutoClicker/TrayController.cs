@@ -169,6 +169,7 @@ internal sealed class TrayController : IDisposable
                 {
                     ClickMode.RandomInterval => snapshot.Shortcuts.Random,
                     ClickMode.Burst => snapshot.Shortcuts.Burst,
+                    ClickMode.Macro => snapshot.Shortcuts.Macro,
                     _ => snapshot.Shortcuts.Speed
                 }
             };
@@ -189,6 +190,7 @@ internal sealed class TrayController : IDisposable
     {
         ClickMode.RandomInterval => AppStrings.T("Случайно", "Random"),
         ClickMode.Burst => AppStrings.T("Серии", "Burst"),
+        ClickMode.Macro => AppStrings.T("Макросы", "Macros"),
         _ => AppStrings.T("Скорость", "Speed")
     };
 

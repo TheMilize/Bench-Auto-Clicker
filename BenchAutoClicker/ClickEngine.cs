@@ -5,15 +5,20 @@ internal sealed class ClickEngine : IAsyncDisposable
     private readonly object _gate = new();
     private readonly Func<ClickConfiguration, ClickResult> _click;
     private readonly TimeProvider _timeProvider;
+    private readonly IMacroInput _macroInput;
     private CancellationTokenSource? _cancellation;
     private Task? _worker;
     private Session? _session;
     private bool _disposed;
 
-    public ClickEngine(Func<ClickConfiguration, ClickResult>? click = null, TimeProvider? timeProvider = null)
+    public ClickEngine(
+        Func<ClickConfiguration, ClickResult>? click = null,
+        TimeProvider? timeProvider = null,
+        IMacroInput? macroInput = null)
     {
         _click = click ?? NativeInterop.TryClick;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _macroInput = macroInput ?? NativeMacroInput.Instance;
     }
 
     public event Action<ClickResult>? ClickCompleted;
@@ -21,6 +26,9 @@ internal sealed class ClickEngine : IAsyncDisposable
     public event Action<Exception>? Faulted;
     public event Action? Stopped;
     public event Action<SessionEndReason>? SessionCompleted;
+    /// <summary>Macro repetition (1-based), total repetitions (0 = endless) and current script line.</summary>
+    public event Action<int, int, int>? MacroProgress;
+    public event Action<string>? MacroStatus;
 
     public long TotalClicks
     {
@@ -109,6 +117,7 @@ internal sealed class ClickEngine : IAsyncDisposable
             {
                 ClickMode.RandomInterval => await RunRandomAsync(configuration, session, cancellationToken).ConfigureAwait(false),
                 ClickMode.Burst => await RunBurstAsync(configuration, session, cancellationToken).ConfigureAwait(false),
+                ClickMode.Macro => await RunMacroAsync(configuration, session, cancellationToken).ConfigureAwait(false),
                 _ => await RunSpeedAsync(configuration, session, cancellationToken).ConfigureAwait(false)
             };
             SafeInvoke(SessionCompleted, reason);
@@ -173,19 +182,54 @@ internal sealed class ClickEngine : IAsyncDisposable
         {
             for (var click = 0; click < configuration.BurstClickCount; click++)
             {
+                var startedAt = _timeProvider.GetTimestamp();
                 if (PerformClick(configuration, session, token) is { } reason)
                 {
                     return reason;
                 }
                 if (click + 1 < configuration.BurstClickCount)
                 {
-                    await DelayAsync(interval, configuration, session, token).ConfigureAwait(false);
+                    var elapsed = _timeProvider.GetElapsedTime(startedAt);
+                    var wait = elapsed < interval ? interval - elapsed : interval;
+                    await DelayAsync(wait, configuration, session, token).ConfigureAwait(false);
                 }
             }
 
             SafeInvoke(WaitScheduled, _timeProvider.GetUtcNow() + pause, "Пауза между сериями");
             await DelayAsync(pause, configuration, session, token).ConfigureAwait(false);
         }
+    }
+
+    private Task<SessionEndReason> RunMacroAsync(
+        ClickConfiguration configuration, Session session, CancellationToken token)
+    {
+        var player = new MacroPlayer(
+            _macroInput,
+            configuration.Macro!,
+            _timeProvider,
+            delay => DelayAsync(delay, configuration, session, token),
+            count =>
+            {
+                if (count > 0 && configuration.MaxClicks > 0 &&
+                    Interlocked.Read(ref session.PhysicalClicks) + count > configuration.MaxClicks)
+                {
+                    return false;
+                }
+                Interlocked.Add(ref session.PhysicalClicks, count);
+                return true;
+            },
+            () => configuration.MaxDurationSeconds > 0 &&
+                  _timeProvider.GetElapsedTime(session.StartedAt).TotalSeconds >= configuration.MaxDurationSeconds,
+            result => SafeInvoke(ClickCompleted, result),
+            (iteration, total, line) =>
+            {
+                var progress = MacroProgress;
+                if (progress is null) return;
+                try { progress(iteration, total, line); } catch { /* Observers must not break playback. */ }
+            },
+            text => SafeInvoke(MacroStatus, text),
+            token);
+        return player.RunAsync();
     }
 
     private SessionEndReason? PerformClick(ClickConfiguration configuration, Session session, CancellationToken token)
@@ -286,12 +330,11 @@ internal sealed class ClickEngine : IAsyncDisposable
         Task? worker;
         lock (_gate)
         {
-            if (_disposed)
+            if (!_disposed)
             {
-                return;
+                _disposed = true;
+                _cancellation?.Cancel();
             }
-            _disposed = true;
-            _cancellation?.Cancel();
             worker = _worker;
         }
         if (worker is not null)
