@@ -78,8 +78,19 @@ internal static class MacroHelp
           При остановке все зажатые клавиши и кнопки отпускаются.
           Ввод в окна Bench Auto Clicker блокируется.
 
+        КОПИРОВАНИЕ И ВСТАВКА
+          В «Шагах» выделите шаги (Shift/Ctrl+щелчок, Ctrl+A — все),
+          Ctrl+C — копировать, Ctrl+X — вырезать, Ctrl+V — вставить после
+          выбранного шага, в том же или другом макросе. Блок копируется целиком.
+          Правый щелчок по макросу в библиотеке: «Копировать весь макрос»,
+          «Вставить его шаги» (копия) или «Вставить вызов» (call — потом
+          изменения в том макросе будут учитываться). То же — в «Вставить» →
+          «Другой макрос из библиотеки».
+
         ЗАПИСЬ
           «Записать» → 3 секунды на переключение → выполните действия → F8.
+          Или, пока открыт редактор, нажмите F8 прямо в нужном окне —
+          запись начнётся сразу. Повторное F8 останавливает запись.
           Сочетания, удержания, клики, двойные клики, перетаскивания
           и прокрутка превращаются в команды. Запись вставляется под курсор.
           В редакторе: «Вставить» → «Ждать цвет под курсором» добавляет
@@ -160,8 +171,18 @@ internal static class MacroHelp
           Stopping releases every held key and button.
           Input aimed at Bench Auto Clicker windows is blocked.
 
+        COPY AND PASTE
+          In Steps, select steps (Shift/Ctrl+click, Ctrl+A for all),
+          Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes after the selected step,
+          in the same or another macro. Blocks are copied whole.
+          Right-click a macro in the library: Copy the whole macro,
+          Insert its steps (a copy) or Insert a call (call: later changes
+          to that macro apply). Also in Insert → Another macro from the library.
+
         RECORDING
           Record → 3 seconds to switch windows → perform actions → F8.
+          Or, while the editor is open, press F8 in the target window:
+          recording starts at once. F8 again stops it.
           Shortcuts, holds, clicks, double-clicks, drags and scrolling
           become commands. The recording is inserted at the caret.
           In the editor, Insert → Wait for color under cursor adds a pixel

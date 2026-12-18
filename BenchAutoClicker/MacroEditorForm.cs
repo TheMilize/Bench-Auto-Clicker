@@ -18,9 +18,23 @@ internal sealed class MacroEditorForm : Form
     private readonly System.Windows.Forms.Timer _validateTimer = new() { Interval = 350 };
     private readonly System.Windows.Forms.Timer _recordTimer = new() { Interval = 250 };
     private readonly ToolTip _toolTip = new();
+    private readonly ListBox _steps;
+    private readonly Control _stepsPanel;
+    private readonly Label _stepSource;
+    private readonly RoundedButton _viewSteps;
+    private readonly RoundedButton _viewText;
+    private readonly RoundedButton[] _stepActions;
+    private IReadOnlyList<MacroStep> _stepItems = [];
+    private int _hoveredStep = -1;
+    /// <summary>The visual step list is the default; the choice is kept while the app runs.</summary>
+    private static bool s_showSteps = true;
     private readonly string _baseTitle;
     private MacroHookRecorder? _recorder;
     private CancellationTokenSource? _countdown;
+    private const int RecordHotkeyId = 0xB8;
+    private bool _recordHotkey;
+    private long _recordingEndedTick;
+    private bool _startNow;
     private string? _current;
     private bool _dirty;
     private bool _loading;
@@ -80,6 +94,7 @@ internal sealed class MacroEditorForm : Form
         };
         _list.DrawItem += DrawListItem;
         _list.SelectedIndexChanged += (_, _) => ListSelectionChanged();
+        _list.ContextMenuStrip = BuildLibraryMenu();
         libraryLayout.Controls.Add(_list, 0, 1);
         libraryLayout.Controls.Add(ButtonPair(
             Small(AppStrings.T("Новый", "New"), (_, _) => CreateMacro()),
@@ -102,14 +117,24 @@ internal sealed class MacroEditorForm : Form
         scriptLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         root.Controls.Add(scriptLayout, 1, 0);
 
-        var header = Grid(2, 1, Theme.Window);
+        var header = Grid(4, 1, Theme.Window);
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         _nameLabel = Label(string.Empty, 13F, FontStyle.Bold, Theme.Text);
         _caret = Label(string.Empty, 8F, FontStyle.Regular, Theme.Muted);
         _caret.TextAlign = ContentAlignment.MiddleRight;
+        _viewSteps = Small(AppStrings.T("☰ Шаги", "☰ Steps"), (_, _) => ShowSteps(true));
+        _viewText = Small(AppStrings.T("</> Текст", "</> Text"), (_, _) => ShowSteps(false));
+        _viewSteps.Margin = new Padding(0, 2, 3, 2);
+        _viewText.Margin = new Padding(3, 2, 0, 2);
+        _toolTip.SetToolTip(_viewSteps, AppStrings.T("Макрос списком понятных шагов", "The macro as a list of readable steps"));
+        _toolTip.SetToolTip(_viewText, AppStrings.T("Макрос текстом — для быстрого ручного редактирования", "The macro as text, for quick manual editing"));
         header.Controls.Add(_nameLabel, 0, 0);
-        header.Controls.Add(_caret, 1, 0);
+        header.Controls.Add(_viewSteps, 1, 0);
+        header.Controls.Add(_viewText, 2, 0);
+        header.Controls.Add(_caret, 3, 0);
         scriptLayout.Controls.Add(header, 0, 0);
 
         var toolbar = Grid(5, 1, Theme.Window);
@@ -123,7 +148,7 @@ internal sealed class MacroEditorForm : Form
         {
             Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0), Font = new Font("Segoe UI", 9F, FontStyle.Bold),
             FillColor = Theme.Input, HoverColor = Theme.CardHover, ForeColor = Theme.Red,
-            Text = AppStrings.T("● Записать  ·  F8 стоп", "● Record  ·  F8 stops")
+            Text = AppStrings.T("● Записать  ·  F8", "● Record  ·  F8")
         };
         _recordButton.Click += (_, _) => ToggleRecording();
         _recordMoves = new ToggleSwitch
@@ -182,6 +207,89 @@ internal sealed class MacroEditorForm : Form
         _editor.KeyUp += (_, _) => UpdateCaret();
         _editor.MouseUp += (_, _) => UpdateCaret();
         editorCard.Controls.Add(_editor);
+
+        // Visual step list over the same script.
+        _steps = new ListBox
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.None,
+            BackColor = Theme.Input,
+            ForeColor = Theme.Text,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            SelectionMode = SelectionMode.MultiExtended,
+            ItemHeight = 34,
+            IntegralHeight = false,
+            Font = new Font("Segoe UI", 9.4F),
+            Margin = Padding.Empty
+        };
+        _steps.DrawItem += DrawStep;
+        _steps.SelectedIndexChanged += (_, _) => StepSelectionChanged();
+        _steps.DoubleClick += (_, _) => EditStep();
+        _steps.KeyDown += StepsKeyDown;
+        _steps.MouseMove += (_, e) =>
+        {
+            var index = _steps.IndexFromPoint(e.Location);
+            if (index == _hoveredStep) return;
+            _hoveredStep = index;
+            var tip = index >= 0 && index < _stepItems.Count && _stepItems[index].Error is { } error
+                ? AppStrings.T("Ошибка: ", "Error: ") + error
+                : string.Empty;
+            _toolTip.SetToolTip(_steps, tip);
+        };
+        _stepSource = Label(string.Empty, 8.6F, FontStyle.Regular, Theme.Muted);
+        _stepSource.Font = new Font("Consolas", 9F);
+        _stepSource.Padding = new Padding(4, 0, 0, 0);
+        _stepActions =
+        [
+            Small(AppStrings.T("✎ Изменить", "✎ Edit"), (_, _) => EditStep()),
+            Small("↑", (_, _) => MoveStep(-1)),
+            Small("↓", (_, _) => MoveStep(1)),
+            Small(AppStrings.T("Копировать", "Copy"), (_, _) => CopySteps()),
+            Small(AppStrings.T("Вставить", "Paste"), (_, _) => PasteSteps()),
+            Small(AppStrings.T("Удалить", "Delete"), (_, _) => DeleteStep()),
+            Small(AppStrings.T("+ Шаг ▾", "+ Step ▾"), null)
+        ];
+        var addStep = _stepActions[^1];
+        addStep.Click += (_, _) => _insertMenu!.Show(addStep, new Point(0, addStep.Height));
+        _toolTip.SetToolTip(_stepActions[0], AppStrings.T("Изменить шаг (двойной щелчок, Enter)", "Edit the step (double-click, Enter)"));
+        _toolTip.SetToolTip(_stepActions[1], AppStrings.T("Выше (Alt+↑)", "Up (Alt+↑)"));
+        _toolTip.SetToolTip(_stepActions[2], AppStrings.T("Ниже (Alt+↓)", "Down (Alt+↓)"));
+        _toolTip.SetToolTip(_stepActions[3], AppStrings.T(
+            "Копировать выбранные шаги (Ctrl+C). Несколько шагов — Shift/Ctrl+щелчок, все — Ctrl+A.",
+            "Copy the selected steps (Ctrl+C). Several steps: Shift/Ctrl+click, all: Ctrl+A."));
+        _toolTip.SetToolTip(_stepActions[4], AppStrings.T(
+            "Вставить скопированные шаги после выбранного (Ctrl+V) — можно и в другой макрос",
+            "Paste copied steps after the selected one (Ctrl+V), also into another macro"));
+        _toolTip.SetToolTip(_stepActions[5], AppStrings.T("Удалить шаги или весь блок (Delete)", "Delete the steps or whole block (Delete)"));
+        var actionBar = Grid(_stepActions.Length, 1, Theme.Input);
+        actionBar.Padding = new Padding(0, 6, 6, 0);
+        foreach (var width in new[] { 100, 40, 40, 100, 86, 78, 0 })
+            actionBar.ColumnStyles.Add(width == 0 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.Absolute, width));
+        for (var index = 0; index < _stepActions.Length; index++)
+        {
+            _stepActions[index].Margin = new Padding(0, 0, 6, 0);
+            actionBar.Controls.Add(_stepActions[index], index, 0);
+        }
+        _steps.ContextMenuStrip = BuildStepsMenu();
+        _steps.MouseDown += (_, e) =>
+        {
+            // Right-click on an unselected step selects just that step, as in Explorer.
+            if (e.Button != MouseButtons.Right) return;
+            var index = _steps.IndexFromPoint(e.Location);
+            if (index < 0 || _steps.GetSelected(index)) return;
+            _steps.ClearSelected();
+            _steps.SelectedIndex = index;
+        };
+        var stepsLayout = Grid(1, 3, Theme.Input);
+        stepsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        stepsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        stepsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        stepsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        stepsLayout.Controls.Add(_steps, 0, 0);
+        stepsLayout.Controls.Add(_stepSource, 0, 1);
+        stepsLayout.Controls.Add(actionBar, 0, 2);
+        _stepsPanel = stepsLayout;
+        editorCard.Controls.Add(_stepsPanel);
         scriptLayout.Controls.Add(editorCard, 0, 2);
 
         _status = Label(string.Empty, 8.4F, FontStyle.Regular, Theme.Muted);
@@ -191,8 +299,8 @@ internal sealed class MacroEditorForm : Form
 
         // Bottom bar.
         var hint = Label(AppStrings.T(
-            "Ctrl+S — сохранить · F8 — стоп записи · клики по окнам Bench не записываются",
-            "Ctrl+S saves · F8 stops recording · clicks on Bench windows are not recorded"), 8F, FontStyle.Regular, Theme.Muted);
+            "Ctrl+S — сохранить · F8 в любом окне — запись · Ctrl+C / Ctrl+V — копировать шаги",
+            "Ctrl+S saves · F8 in any window records · Ctrl+C / Ctrl+V copy steps"), 8F, FontStyle.Regular, Theme.Muted);
         hint.Margin = new Padding(0, 10, 0, 0);
         root.Controls.Add(hint, 0, 1);
         var actions = Grid(3, 1, Theme.Window);
@@ -222,14 +330,19 @@ internal sealed class MacroEditorForm : Form
         {
             _validateTimer.Stop();
             ValidateScript(showSuccess: true);
+            if (s_showSteps) RefreshSteps(SelectedStepLine());
         };
         _recordTimer.Tick += (_, _) => UpdateRecordingTitle();
+        _toolTip.SetToolTip(_recordButton, AppStrings.T(
+            "Начать запись через 3 секунды. F8 в нужном окне начинает запись сразу.",
+            "Start recording in 3 seconds. F8 in the target window starts it right away."));
 
         AllowDrop = true;
         DragEnter += EditorDragEnter;
         DragDrop += EditorDragDrop;
         _library.SeedIfEmpty();
         ReloadList(selected);
+        ShowSteps(s_showSteps);
         ResumeLayout(true);
     }
 
@@ -243,11 +356,13 @@ internal sealed class MacroEditorForm : Form
         NativeInterop.ApplyWindowFrame(Handle, Theme.IsDark && !Theme.HighContrast);
         // Owner-drawn item height is in device pixels and is not scaled automatically.
         _list.ItemHeight = Math.Min(255, LogicalToDeviceUnits(28));
+        _steps.ItemHeight = Math.Min(255, LogicalToDeviceUnits(34));
         if (Theme.IsDark && !Theme.HighContrast)
         {
-            // Dark native scroll bars for the script and the list.
+            // Dark native scroll bars for the script and the lists.
             _ = SetWindowTheme(_editor.Handle, "DarkMode_Explorer", null);
             _ = SetWindowTheme(_list.Handle, "DarkMode_Explorer", null);
+            _ = SetWindowTheme(_steps.Handle, "DarkMode_Explorer", null);
         }
     }
 
@@ -257,13 +372,69 @@ internal sealed class MacroEditorForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        _editor.Focus();
+        if (s_showSteps) _steps.Focus();
+        else _editor.Focus();
+        UpdateRecordHotkey();
         if (_startRecordingOnShow)
         {
             _startRecordingOnShow = false;
             if (_current is null) CreateMacro(AppStrings.T("Запись", "Recording"));
             ToggleRecording();
         }
+    }
+
+    /// <summary>
+    /// While the editor is open and idle, F8 is a global shortcut: pressed in another window it
+    /// starts recording at once; pressed in the editor it starts the usual countdown.
+    /// During recording the hook owns F8 (it stops the recording), so the shortcut is released.
+    /// </summary>
+    private void UpdateRecordHotkey()
+    {
+        var want = IsHandleCreated && !IsDisposed && _recorder?.IsRecording != true;
+        if (want == _recordHotkey) return;
+        if (want) _recordHotkey = NativeInterop.RegisterHotKey(Handle, RecordHotkeyId, 0x4000 /* MOD_NOREPEAT */, (uint)Keys.F8);
+        else
+        {
+            NativeInterop.UnregisterHotKey(Handle, RecordHotkeyId);
+            _recordHotkey = false;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == NativeInterop.WmHotKey && m.WParam == RecordHotkeyId)
+        {
+            OnRecordHotkey();
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private void OnRecordHotkey()
+    {
+        // The F8 that stopped a recording can auto-repeat once the hook is gone: ignore it.
+        if (Environment.TickCount64 - _recordingEndedTick < 800) return;
+        if (_recorder?.IsRecording == true)
+        {
+            FinishRecording();
+            return;
+        }
+        if (_countdown is not null)
+        {
+            _startNow = true; // F8 during the countdown: start now.
+            return;
+        }
+        // Not while a dialog of the editor (step form, message box) is open.
+        if (!Enabled) return;
+        var editorInFront = NativeInterop.GetForegroundWindow() == Handle;
+        ToggleRecording(countdown: editorInFront);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (_recordHotkey) NativeInterop.UnregisterHotKey(Handle, RecordHotkeyId);
+        _recordHotkey = false;
+        base.OnHandleDestroyed(e);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -362,6 +533,7 @@ internal sealed class MacroEditorForm : Form
             _loading = false;
         }
         ValidateScript(showSuccess: true);
+        RefreshSteps(null);
         UpdateCaret();
     }
 
@@ -507,12 +679,25 @@ internal sealed class MacroEditorForm : Form
         e.Handled = true;
     }
 
-    private void InsertLines(string text)
+    private void InsertLines(string text) => InsertLines(text, editAfter: false);
+
+    private void InsertLines(string text, bool editAfter)
     {
         if (_current is null)
         {
             CreateMacro();
             if (_current is null) return;
+        }
+        if (s_showSteps)
+        {
+            // Template placeholders (empty lines) are dropped; a new block stays selected,
+            // and the next inserted step goes inside it.
+            var newLines = MacroSteps.SplitLines(NormalizeNewLines(text)).Where(line => line.Trim().Length > 0).ToArray();
+            if (newLines.Length == 0) return;
+            var updated = MacroSteps.InsertAfter(MacroSteps.SplitLines(_editor.Text), InsertAnchor(), newLines, out var at);
+            SetScript(updated, at);
+            if (editAfter && newLines.Length == 1) EditStep();
+            return;
         }
         var start = _editor.SelectionStart;
         var lineStart = _editor.GetFirstCharIndexOfCurrentLine();
@@ -549,8 +734,9 @@ internal sealed class MacroEditorForm : Form
             Font = new Font("Segoe UI", 9F),
             Renderer = new DarkMenuRenderer()
         };
+        // In step view a single new command opens its editor right away.
         void Add(string caption, string snippet) =>
-            menu.Items.Add(new ToolStripMenuItem(caption, null, (_, _) => InsertLines(snippet)) { ForeColor = Theme.Text });
+            menu.Items.Add(new ToolStripMenuItem(caption, null, (_, _) => InsertLines(snippet, editAfter: true)) { ForeColor = Theme.Text });
         Add(AppStrings.T("Сочетание клавиш", "Key shortcut") + "   key Ctrl+C", "key Ctrl+C");
         Add(AppStrings.T("Удержать клавишу", "Hold a key") + "   hold W 2s", "hold W 2s");
         Add(AppStrings.T("Напечатать текст", "Type text") + "   type \"…\"", "type \"Hello\"");
@@ -568,7 +754,9 @@ internal sealed class MacroEditorForm : Form
         Add(AppStrings.T("Условие по цвету", "If pixel color"), "if pixel 100 200 #FFFFFF 12\r\n    \r\nelse\r\n    \r\nend");
         Add(AppStrings.T("Ждать окно", "Wait for a window"), "waitwindow \"Notepad\" timeout 10s");
         Add(AppStrings.T("Активировать окно", "Activate a window"), "focus \"Notepad\"");
-        Add(AppStrings.T("Вызвать другой макрос", "Call another macro"), "call \"Macro name\"");
+        var macros = new ToolStripMenuItem(AppStrings.T("Другой макрос из библиотеки", "Another macro from the library")) { ForeColor = Theme.Text };
+        menu.Items.Add(macros);
+        menu.Opening += (_, _) => FillMacroMenu(macros);
         Add(AppStrings.T("Сообщение в статусе", "Status message"), "status \"Step 1\"");
         Add(AppStrings.T("Выйти из цикла / остановить", "Break loop / stop"), "break");
         menu.Items.Add(new ToolStripSeparator());
@@ -611,6 +799,13 @@ internal sealed class MacroEditorForm : Form
 
     private void UpdateCaret()
     {
+        if (s_showSteps)
+        {
+            _caret.Text = _stepItems.Count == 0
+                ? string.Empty
+                : AppStrings.Format("Шаг {0} из {1}", "Step {0} of {1}", Math.Max(1, _steps.SelectedIndex + 1), _stepItems.Count);
+            return;
+        }
         var line = _editor.GetLineFromCharIndex(_editor.SelectionStart) + 1;
         var column = _editor.SelectionStart - _editor.GetFirstCharIndexOfCurrentLine() + 1;
         _caret.Text = AppStrings.Format("Стр. {0}, кол. {1}", "Ln {0}, Col {1}", line, column);
@@ -657,6 +852,12 @@ internal sealed class MacroEditorForm : Form
     private void JumpToError()
     {
         if (_errorLine <= 0) return;
+        if (s_showSteps)
+        {
+            RefreshSteps(_errorLine - 1);
+            _steps.Focus();
+            return;
+        }
         var index = _editor.GetFirstCharIndexFromLine(_errorLine - 1);
         if (index < 0) return;
         var lines = _editor.Lines;
@@ -673,9 +874,556 @@ internal sealed class MacroEditorForm : Form
         _status.ForeColor = color;
     }
 
+    // ----- Steps -----
+
+    private void ShowSteps(bool steps)
+    {
+        var caretLine = _editor.GetLineFromCharIndex(_editor.SelectionStart);
+        var selectedLine = SelectedStepLine();
+        s_showSteps = steps;
+        _stepsPanel.Visible = steps;
+        _editor.Visible = !steps;
+        _viewSteps.Selected = steps;
+        _viewText.Selected = !steps;
+        if (steps)
+        {
+            RefreshSteps(caretLine);
+            if (Visible) _steps.Focus();
+        }
+        else
+        {
+            if (selectedLine is { } line && _editor.GetFirstCharIndexFromLine(line) is var index and >= 0)
+            {
+                _editor.SelectionStart = index;
+                _editor.SelectionLength = 0;
+                _editor.ScrollToCaret();
+            }
+            if (Visible) _editor.Focus();
+        }
+        UpdateCaret();
+    }
+
+    /// <summary>Rebuilds the step list from the script, keeping the step on <paramref name="line"/> selected.</summary>
+    private void RefreshSteps(int? line)
+    {
+        _stepItems = _current is null ? [] : MacroSteps.Build(_editor.Text);
+        _steps.BeginUpdate();
+        _steps.Items.Clear();
+        foreach (var step in _stepItems) _steps.Items.Add(step);
+        _steps.EndUpdate();
+        if (_stepItems.Count > 0)
+        {
+            var target = line ?? 0;
+            var index = 0;
+            for (var item = 0; item < _stepItems.Count; item++)
+            {
+                if (_stepItems[item].Line > target) break;
+                index = item;
+            }
+            _steps.SelectedIndex = index;
+        }
+        _steps.Enabled = _current is not null;
+        StepSelectionChanged();
+    }
+
+    private int? SelectedStepLine() =>
+        _steps.SelectedIndex >= 0 && _steps.SelectedIndex < _stepItems.Count ? _stepItems[_steps.SelectedIndex].Line : null;
+
+    /// <summary>The selected script lines, widened so blocks stay whole; null when nothing is selected.</summary>
+    private (int First, int Last)? SelectedSpan()
+    {
+        var indices = _steps.SelectedIndices.Cast<int>().Where(index => index < _stepItems.Count).ToArray();
+        if (indices.Length == 0) return null;
+        var span = MacroSteps.Span(ScriptLines(), _stepItems[indices.Min()].Line, _stepItems[indices.Max()].Line);
+        return span.Last < span.First ? null : span;
+    }
+
+    /// <summary>Where new steps go: after one selected step (inside it, for a block opener) or after a selection.</summary>
+    private int InsertAnchor() =>
+        _steps.SelectedIndices.Count > 1 && SelectedSpan() is { } span ? span.Last : SelectedStepLine() ?? -1;
+
+    private void SelectLines(int first, int last)
+    {
+        _steps.BeginUpdate();
+        _steps.ClearSelected();
+        var firstItem = -1;
+        for (var index = 0; index < _stepItems.Count; index++)
+        {
+            if (_stepItems[index].Line < first || _stepItems[index].Line > last) continue;
+            _steps.SetSelected(index, true);
+            if (firstItem < 0) firstItem = index;
+        }
+        _steps.EndUpdate();
+        if (firstItem >= 0 && (firstItem < _steps.TopIndex || firstItem >= _steps.TopIndex + Math.Max(1, _steps.ClientSize.Height / _steps.ItemHeight)))
+            _steps.TopIndex = Math.Max(0, firstItem - 1);
+        StepSelectionChanged();
+    }
+
+    private void StepSelectionChanged()
+    {
+        var count = _steps.SelectedIndices.Count;
+        var selected = _steps.SelectedIndex >= 0 && _steps.SelectedIndex < _stepItems.Count ? _stepItems[_steps.SelectedIndex] : null;
+        _stepSource.Text = selected is null
+            ? (_current is null
+                ? string.Empty
+                : AppStrings.T("Пусто. Нажмите «● Записать», «+ Шаг» или вставьте шаги (Ctrl+V).",
+                    "Empty. Click “● Record”, “+ Step” or paste steps (Ctrl+V)."))
+            : count > 1
+                ? AppStrings.Format("Выбрано шагов: {0} · Ctrl+C — копировать, Ctrl+X — вырезать, Delete — удалить",
+                    "{0} steps selected · Ctrl+C copies, Ctrl+X cuts, Delete removes", count)
+                : selected.Error is { } error ? "✕ " + error : selected.Source;
+        _stepSource.ForeColor = count <= 1 && selected?.Error is not null ? Theme.Red : Theme.Muted;
+        var has = selected is not null && _current is not null;
+        _stepActions[0].Enabled = has && count == 1;
+        _stepActions[1].Enabled = has;
+        _stepActions[2].Enabled = has;
+        _stepActions[3].Enabled = has;
+        _stepActions[4].Enabled = _current is not null;
+        _stepActions[5].Enabled = has;
+        _stepActions[^1].Enabled = _current is not null;
+        UpdateCaret();
+    }
+
+    private void StepsKeyDown(object? sender, KeyEventArgs e)
+    {
+        var handled = true;
+        switch (e.KeyData)
+        {
+            case Keys.Enter:
+            case Keys.F2:
+                EditStep();
+                break;
+            case Keys.Delete:
+                DeleteStep();
+                break;
+            case Keys.Alt | Keys.Up:
+                MoveStep(-1);
+                break;
+            case Keys.Alt | Keys.Down:
+                MoveStep(1);
+                break;
+            case Keys.Control | Keys.D:
+                DuplicateStep();
+                break;
+            case Keys.Control | Keys.C:
+            case Keys.Control | Keys.Insert:
+                CopySteps();
+                break;
+            case Keys.Control | Keys.X:
+            case Keys.Shift | Keys.Delete:
+                CutSteps();
+                break;
+            case Keys.Control | Keys.V:
+            case Keys.Shift | Keys.Insert:
+                PasteSteps();
+                break;
+            case Keys.Control | Keys.A:
+                SelectAllSteps();
+                break;
+            default:
+                handled = false;
+                break;
+        }
+        if (!handled) return;
+        e.Handled = true;
+        e.SuppressKeyPress = true;
+    }
+
+    private string[] ScriptLines() => MacroSteps.SplitLines(_editor.Text);
+
+    private void SetScript(IReadOnlyList<string> lines, int? selectLine) => SetScript(lines, selectLine, selectLine);
+
+    private void SetScript(IReadOnlyList<string> lines, int? first, int? last)
+    {
+        _editor.Text = string.Join("\r\n", lines);
+        RefreshSteps(first);
+        if (first is { } from && last is { } to && to > from) SelectLines(from, to);
+        ValidateScript(showSuccess: true);
+        _steps.Focus();
+    }
+
+    private void EditStep()
+    {
+        if (SelectedStepLine() is not { } line || _current is null) return;
+        var lines = ScriptLines();
+        // else/end are part of their block: edit the block's first line instead.
+        if (!MacroSteps.CanEdit(lines[line])) line = MacroSteps.Unit(lines, line).First;
+        var step = _stepItems.FirstOrDefault(item => item.Line == line);
+        var heading = AppStrings.Format("Шаг {0}", "Step {0}", _stepItems.ToList().FindIndex(item => item.Line == line) + 1) +
+                      (step is null ? string.Empty : " · " + step.Title);
+        using var dialog = new MacroStepForm(lines[line], heading);
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Result == lines[line].Trim()) return;
+        SetScript(MacroSteps.Replace(lines, line, dialog.Result), line);
+    }
+
+    private void MoveStep(int direction)
+    {
+        if (SelectedSpan() is not var (first, last)) return;
+        var moved = MacroSteps.MoveRange(ScriptLines(), first, last, direction, out var newFirst);
+        if (moved is not null) SetScript(moved, newFirst, newFirst + last - first);
+    }
+
+    private void DuplicateStep()
+    {
+        if (SelectedSpan() is not var (first, last)) return;
+        var copy = MacroSteps.DuplicateRange(ScriptLines(), first, last, out var newFirst, out var count);
+        SetScript(copy, newFirst, newFirst + count - 1);
+    }
+
+    private void DeleteStep()
+    {
+        if (SelectedSpan() is not var (first, last)) return;
+        var count = last - first + 1;
+        var lines = ScriptLines();
+        if (count > 1 && MessageBox.Show(this,
+                AppStrings.Format("Удалить {0} строк?", "Delete {0} lines?", count),
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        RemoveLines(lines, first, last);
+    }
+
+    private void RemoveLines(string[] lines, int first, int last)
+    {
+        var updated = MacroSteps.RemoveRange(lines, first, last, out var removedFirst, out _);
+        // Select the step that took the place of the removed ones, or the one above at the end.
+        var next = removedFirst < updated.Length && updated.Skip(removedFirst).Any(line => line.Trim().Length > 0)
+            ? removedFirst
+            : Math.Max(0, removedFirst - 1);
+        SetScript(updated, next);
+    }
+
+    private void SelectAllSteps()
+    {
+        if (_stepItems.Count == 0) return;
+        SelectLines(0, int.MaxValue);
+    }
+
+    /// <summary>Copies the selected steps as plain script text: it pastes into any macro, the text view or a chat.</summary>
+    private bool CopySteps()
+    {
+        if (SelectedSpan() is not var (first, last)) return false;
+        var fragment = MacroSteps.Fragment(ScriptLines(), first, last);
+        if (!TrySetClipboard(string.Join("\r\n", fragment))) return false;
+        var steps = fragment.Count(line => line.Trim().Length > 0);
+        SetStatus(AppStrings.Format("Скопировано шагов: {0}. Откройте любой макрос и нажмите «Вставить» (Ctrl+V).",
+            "{0} steps copied. Open any macro and click Paste (Ctrl+V).", steps), Theme.Green);
+        return true;
+    }
+
+    private void CutSteps()
+    {
+        if (SelectedSpan() is not var (first, last) || !CopySteps()) return;
+        RemoveLines(ScriptLines(), first, last);
+        SetStatus(AppStrings.T("Шаги вырезаны. Вставьте их в нужное место (Ctrl+V).", "Steps cut. Paste them where needed (Ctrl+V)."), Theme.Green);
+    }
+
+    private void PasteSteps()
+    {
+        string text;
+        try
+        {
+            text = Clipboard.ContainsText() ? Clipboard.GetText() : string.Empty;
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            text = string.Empty;
+        }
+        var lines = MacroSteps.Clean(text);
+        if (lines.Length == 0)
+        {
+            SetStatus(AppStrings.T("В буфере обмена нет шагов: сначала скопируйте их (Ctrl+C).",
+                "The clipboard has no steps: copy some first (Ctrl+C)."), Theme.Amber);
+            return;
+        }
+        InsertFragment(lines);
+    }
+
+    /// <summary>Inserts ready lines (a pasted fragment or another macro) after the selection and selects them.</summary>
+    private void InsertFragment(IReadOnlyList<string> lines)
+    {
+        if (lines.Count == 0) return;
+        if (_current is null)
+        {
+            CreateMacro();
+            if (_current is null) return;
+        }
+        if (!s_showSteps)
+        {
+            // The text view indents the lines to the current line, keeping their own nesting.
+            InsertLines(string.Join("\r\n", lines), editAfter: false);
+            return;
+        }
+        var updated = MacroSteps.InsertAfter(ScriptLines(), InsertAnchor(), lines, out var at);
+        SetScript(updated, at, at + lines.Count - 1);
+        var error = MacroParser.Parse(string.Join("\n", lines)).Errors.FirstOrDefault();
+        if (error is not null)
+            SetStatus(AppStrings.Format("Вставлено, но во вставке есть ошибка: {0}", "Pasted, but the pasted steps have an error: {0}", error.Message),
+                Theme.Amber);
+    }
+
+    private static bool TrySetClipboard(string text)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            return true;
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Puts another macro of the library into the current one: as its steps, or as a <c>call</c>.</summary>
+    private void InsertMacro(string name, bool asCall)
+    {
+        if (asCall)
+        {
+            if (string.Equals(name, _current, StringComparison.OrdinalIgnoreCase)) return;
+            InsertFragment(["call " + MacroParser.Quote(name)]);
+            return;
+        }
+        var lines = MacroSteps.Embed(name, _library.Load(name));
+        if (lines.Length == 0)
+        {
+            SetStatus(AppStrings.Format("Макрос «{0}» пуст.", "Macro “{0}” is empty.", name), Theme.Amber);
+            return;
+        }
+        InsertFragment(lines);
+        SetStatus(AppStrings.Format("Шаги макроса «{0}» вставлены — теперь их можно менять здесь отдельно от оригинала.",
+            "The steps of “{0}” were inserted: they can now be changed here apart from the original.", name), Theme.Green);
+    }
+
+    private ContextMenuStrip Menu() => new()
+    {
+        ShowImageMargin = false,
+        BackColor = Theme.Card,
+        ForeColor = Theme.Text,
+        Font = new Font("Segoe UI", 9F),
+        Renderer = new DarkMenuRenderer()
+    };
+
+    private static ToolStripMenuItem Item(string text, string keys, Action action) =>
+        new(text, null, (_, _) => action()) { ShortcutKeyDisplayString = keys, ForeColor = Theme.Text };
+
+    private ContextMenuStrip BuildStepsMenu()
+    {
+        var menu = Menu();
+        var edit = Item(AppStrings.T("✎ Изменить…", "✎ Edit…"), "Enter", EditStep);
+        var copy = Item(AppStrings.T("Копировать", "Copy"), "Ctrl+C", () => CopySteps());
+        var cut = Item(AppStrings.T("Вырезать", "Cut"), "Ctrl+X", CutSteps);
+        var paste = Item(AppStrings.T("Вставить", "Paste"), "Ctrl+V", PasteSteps);
+        var duplicate = Item(AppStrings.T("Дублировать", "Duplicate"), "Ctrl+D", DuplicateStep);
+        var delete = Item(AppStrings.T("Удалить", "Delete"), "Del", DeleteStep);
+        var all = Item(AppStrings.T("Выделить все шаги", "Select all steps"), "Ctrl+A", SelectAllSteps);
+        var macros = new ToolStripMenuItem(AppStrings.T("Вставить другой макрос", "Insert another macro")) { ForeColor = Theme.Text };
+        menu.Items.AddRange([edit, new ToolStripSeparator(), copy, cut, paste, duplicate, delete, new ToolStripSeparator(), all, macros]);
+        menu.Opening += (_, _) =>
+        {
+            var has = _current is not null && _steps.SelectedIndices.Count > 0;
+            edit.Enabled = has && _steps.SelectedIndices.Count == 1;
+            copy.Enabled = cut.Enabled = duplicate.Enabled = delete.Enabled = has;
+            paste.Enabled = _current is not null && SafeContainsText();
+            all.Enabled = _stepItems.Count > 0;
+            FillMacroMenu(macros);
+        };
+        return menu;
+    }
+
+    private static bool SafeContainsText()
+    {
+        try
+        {
+            return Clipboard.ContainsText();
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>One entry per other macro, each with “insert its steps” and “call it”.</summary>
+    private void FillMacroMenu(ToolStripMenuItem parent)
+    {
+        parent.DropDownItems.Clear();
+        parent.DropDown.BackColor = Theme.Card;
+        parent.DropDown.Renderer = new DarkMenuRenderer();
+        var names = _library.List().Where(name => !string.Equals(name, _current, StringComparison.OrdinalIgnoreCase)).ToArray();
+        parent.Enabled = _current is not null && names.Length > 0;
+        foreach (var name in names)
+        {
+            var entry = new ToolStripMenuItem(name) { ForeColor = Theme.Text };
+            entry.DropDown.BackColor = Theme.Card;
+            entry.DropDown.Renderer = new DarkMenuRenderer();
+            entry.DropDownItems.Add(Item(AppStrings.T("Вставить его шаги (копия)", "Insert its steps (a copy)"), string.Empty, () => InsertMacro(name, asCall: false)));
+            entry.DropDownItems.Add(Item(AppStrings.T("Вызвать его (call — изменения в нём будут учитываться)", "Call it (call: later changes to it apply)"),
+                string.Empty, () => InsertMacro(name, asCall: true)));
+            parent.DropDownItems.Add(entry);
+        }
+    }
+
+    private ContextMenuStrip BuildLibraryMenu()
+    {
+        var menu = Menu();
+        string? target = null;
+        var copy = Item(AppStrings.T("Копировать весь макрос", "Copy the whole macro"), string.Empty, () =>
+        {
+            if (target is null) return;
+            var lines = MacroSteps.Clean(string.Equals(target, _current, StringComparison.OrdinalIgnoreCase) ? _editor.Text : _library.Load(target));
+            if (lines.Length > 0 && TrySetClipboard(string.Join("\r\n", lines)))
+                SetStatus(AppStrings.Format("Макрос «{0}» скопирован. Выберите место в другом макросе и нажмите «Вставить» (Ctrl+V).",
+                    "“{0}” copied. Pick a place in another macro and click Paste (Ctrl+V).", target), Theme.Green);
+        });
+        var embed = Item(AppStrings.T("Вставить его шаги в открытый макрос", "Insert its steps into the open macro"), string.Empty, () =>
+        {
+            if (target is not null) InsertMacro(target, asCall: false);
+        });
+        var call = Item(AppStrings.T("Вставить вызов (call) в открытый макрос", "Insert a call into the open macro"), string.Empty, () =>
+        {
+            if (target is not null) InsertMacro(target, asCall: true);
+        });
+        menu.Items.AddRange([copy, new ToolStripSeparator(), embed, call]);
+        menu.Opening += (_, e) =>
+        {
+            var index = _list.IndexFromPoint(_list.PointToClient(Cursor.Position));
+            if (index < 0) index = _list.SelectedIndex;
+            target = index >= 0 && index < _list.Items.Count ? _list.Items[index]?.ToString() : null;
+            if (target is null)
+            {
+                e.Cancel = true;
+                return;
+            }
+            var other = _current is not null && !string.Equals(target, _current, StringComparison.OrdinalIgnoreCase);
+            embed.Enabled = call.Enabled = other;
+            embed.Text = AppStrings.Format("Вставить шаги «{0}» в «{1}»", "Insert the steps of “{0}” into “{1}”", target, _current ?? "—");
+            call.Text = AppStrings.Format("Вставить вызов «{0}» (call) в «{1}»", "Insert a call to “{0}” into “{1}”", target, _current ?? "—");
+        };
+        return menu;
+    }
+
+    private static Color FlowColor => Theme.IsDark ? Color.FromArgb(170, 140, 255) : Color.FromArgb(120, 80, 220);
+
+    /// <summary>Fixed kind colors: the Windows accent can be too dark to tell the badges apart.</summary>
+    private static Color KeyColor => Theme.IsDark ? Color.FromArgb(96, 170, 255) : Color.FromArgb(0, 100, 200);
+
+    private static Color StepColor(MacroStepKind kind) => kind switch
+    {
+        MacroStepKind.Keyboard => KeyColor,
+        MacroStepKind.Text => KeyColor,
+        MacroStepKind.Mouse => Theme.Green,
+        MacroStepKind.Wait => Theme.Amber,
+        MacroStepKind.Flow or MacroStepKind.Condition => FlowColor,
+        MacroStepKind.Window => Theme.Green,
+        _ => Theme.Muted
+    };
+
+    private static string StepGlyph(MacroStep step)
+    {
+        var command = step.Source.Split(' ', 2)[0].ToLowerInvariant();
+        return step.Kind switch
+        {
+            MacroStepKind.Keyboard => "\uE765",
+            MacroStepKind.Text => "\uE8D2",
+            MacroStepKind.Mouse => command.Contains("wheel", StringComparison.Ordinal) ? "\uE8CB" : "\uE962",
+            MacroStepKind.Wait => "\uE916",
+            MacroStepKind.Condition => "\uE9D5",
+            MacroStepKind.Window => "\uE737",
+            MacroStepKind.Flow => command switch
+            {
+                "repeat" or "loop" => "\uE8EE",
+                "call" or "run" => "\uE768",
+                "else" => "\uE8AB",
+                _ => "\uE71A"
+            },
+            _ => "\uE946"
+        };
+    }
+
+    private void DrawStep(object? sender, DrawItemEventArgs e)
+    {
+        var graphics = e.Graphics;
+        using (var background = new SolidBrush(Theme.Input)) graphics.FillRectangle(background, e.Bounds);
+        if (e.Index < 0 || e.Index >= _stepItems.Count) return;
+        var step = _stepItems[e.Index];
+        var selected = (e.State & DrawItemState.Selected) != 0;
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        if (selected)
+        {
+            using var path = CardPanel.RoundedRectangle(Rectangle.Inflate(e.Bounds, -2, -1), LogicalToDeviceUnits(7));
+            using var fill = new SolidBrush(Theme.AccentSoft);
+            graphics.FillPath(fill, path);
+        }
+
+        const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        var numberWidth = LogicalToDeviceUnits(34);
+        var indent = LogicalToDeviceUnits(20);
+        using var small = new Font("Segoe UI", 7.6F);
+        TextRenderer.DrawText(graphics, (step.Line + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), small,
+            new Rectangle(e.Bounds.Left, e.Bounds.Top, numberWidth - LogicalToDeviceUnits(6), e.Bounds.Height),
+            step.Error is null ? Theme.Subtle : Theme.Red, flags | TextFormatFlags.Right);
+
+        // Block guides: one vertical line per enclosing block.
+        using (var guide = new Pen(Theme.Border, Math.Max(1, LogicalToDeviceUnits(1))))
+        {
+            for (var depth = 0; depth < step.Depth; depth++)
+            {
+                var x = e.Bounds.Left + numberWidth + depth * indent + LogicalToDeviceUnits(11);
+                graphics.DrawLine(guide, x, e.Bounds.Top, x, e.Bounds.Bottom);
+            }
+        }
+
+        var left = e.Bounds.Left + numberWidth + step.Depth * indent;
+        var color = step.Error is null ? StepColor(step.Kind) : Theme.Red;
+        if (step.Error is not null)
+        {
+            using var bar = new SolidBrush(Theme.Red);
+            graphics.FillRectangle(bar, e.Bounds.Left + 2, e.Bounds.Top + 4, LogicalToDeviceUnits(3), e.Bounds.Height - 8);
+        }
+
+        var right = e.Bounds.Right - LogicalToDeviceUnits(8);
+        if (step.Kind is MacroStepKind.End or MacroStepKind.Comment)
+        {
+            using var font = new Font("Segoe UI", 8.6F, step.Kind == MacroStepKind.Comment ? FontStyle.Italic : FontStyle.Regular);
+            var text = step.Kind == MacroStepKind.Comment ? "# " + step.Title : "└ " + step.Title;
+            TextRenderer.DrawText(graphics, text, font, Rectangle.FromLTRB(left + LogicalToDeviceUnits(4), e.Bounds.Top, right, e.Bounds.Bottom),
+                Theme.Muted, flags);
+            return;
+        }
+
+        var badgeSize = LogicalToDeviceUnits(24);
+        var badge = new Rectangle(left, e.Bounds.Top + (e.Bounds.Height - badgeSize) / 2, badgeSize, badgeSize);
+        using (var path = CardPanel.RoundedRectangle(badge, LogicalToDeviceUnits(6)))
+        using (var fill = new SolidBrush(Color.FromArgb(Theme.IsDark ? 48 : 36, color)))
+        {
+            graphics.FillPath(fill, path);
+        }
+        using (var glyph = new Font("Segoe MDL2 Assets", 9.5F))
+        {
+            TextRenderer.DrawText(graphics, StepGlyph(step), glyph, badge, color,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+
+        var detailWidth = 0;
+        if (step.Detail.Length > 0)
+        {
+            using var detailFont = new Font("Segoe UI", 8.6F);
+            detailWidth = Math.Min(LogicalToDeviceUnits(160), TextRenderer.MeasureText(step.Detail, detailFont).Width);
+            var detailBounds = Rectangle.FromLTRB(right - detailWidth, e.Bounds.Top, right, e.Bounds.Bottom);
+            TextRenderer.DrawText(graphics, step.Detail, detailFont, detailBounds,
+                step.Kind == MacroStepKind.Wait ? Theme.Amber : Theme.Muted, flags | TextFormatFlags.Right);
+        }
+        var titleBounds = Rectangle.FromLTRB(badge.Right + LogicalToDeviceUnits(9), e.Bounds.Top,
+            right - detailWidth - LogicalToDeviceUnits(10), e.Bounds.Bottom);
+        using var titleFont = new Font("Segoe UI", 9.4F, step.Kind is MacroStepKind.Flow or MacroStepKind.Condition ? FontStyle.Bold : FontStyle.Regular);
+        TextRenderer.DrawText(graphics, step.Title, titleFont, titleBounds,
+            step.Error is not null ? Theme.Red : Theme.Text, flags);
+    }
+
     // ----- Recording -----
 
-    private async void ToggleRecording()
+    private void ToggleRecording() => ToggleRecording(countdown: true);
+
+    private async void ToggleRecording(bool countdown)
     {
         if (_countdown is not null)
         {
@@ -696,14 +1444,15 @@ internal sealed class MacroEditorForm : Form
         _countdown = new CancellationTokenSource();
         var token = _countdown.Token;
         _recordButton.Text = AppStrings.T("Отменить", "Cancel");
+        _startNow = false;
         try
         {
-            for (var remaining = 3; remaining > 0; remaining--)
+            for (var remaining = countdown ? 3 : 0; remaining > 0 && !_startNow; remaining--)
             {
-                SetStatus(AppStrings.Format("Запись начнётся через {0}… Переключитесь в нужное окно.",
-                    "Recording starts in {0}… Switch to your target window.", remaining), Theme.Amber);
+                SetStatus(AppStrings.Format("Запись начнётся через {0}… Переключитесь в нужное окно (F8 — начать сразу).",
+                    "Recording starts in {0}… Switch to your target window (F8 starts now).", remaining), Theme.Amber);
                 Text = $"{remaining}… — {_baseTitle}";
-                await Task.Delay(1000, token);
+                for (var tick = 0; tick < 10 && !_startNow; tick++) await Task.Delay(100, token);
             }
         }
         catch (OperationCanceledException)
@@ -729,18 +1478,17 @@ internal sealed class MacroEditorForm : Form
             Error(AppStrings.T("Не удалось начать запись: ", "Recording could not start: ") + exception.Message);
             return;
         }
+        UpdateRecordHotkey();
         _recordButton.Text = AppStrings.T("■ Остановить (F8)", "■ Stop (F8)");
-        SetStatus(AppStrings.T("● Идёт запись. F8 — остановить. Окно свернётся, чтобы не мешать.",
-            "● Recording. Press F8 to stop. This window minimizes out of the way."), Theme.Red);
         _recordTimer.Start();
         UpdateRecordingTitle();
-        WindowState = FormWindowState.Minimized;
     }
 
     private void FinishRecording()
     {
         if (_recorder is not { IsRecording: true }) return;
         _recorder.Stop();
+        _recordingEndedTick = Environment.TickCount64;
         var events = _recorder.Events.ToArray();
         ResetRecordingUi();
         RestoreWindow();
@@ -758,6 +1506,7 @@ internal sealed class MacroEditorForm : Form
     private void CancelRecording()
     {
         _countdown?.Cancel();
+        if (_recorder?.IsRecording == true) _recordingEndedTick = Environment.TickCount64;
         _recorder?.Stop();
         ResetRecordingUi();
         RestoreWindow();
@@ -768,12 +1517,14 @@ internal sealed class MacroEditorForm : Form
     {
         _recordTimer.Stop();
         Text = _baseTitle;
-        _recordButton.Text = AppStrings.T("● Записать  ·  F8 стоп", "● Record  ·  F8 stops");
+        _recordButton.Text = AppStrings.T("● Записать  ·  F8", "● Record  ·  F8");
+        UpdateRecordHotkey();
     }
 
     private void RestoreWindow()
     {
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        NativeInterop.SetForegroundWindow(Handle);
         Activate();
         BringToFront();
     }
@@ -783,6 +1534,8 @@ internal sealed class MacroEditorForm : Form
         if (_recorder is not { IsRecording: true }) return;
         var elapsed = _recorder.Elapsed;
         Text = AppStrings.Format("● REC {0:mm\\:ss} · F8 стоп — {1}", "● REC {0:mm\\:ss} · F8 stops — {1}", elapsed, _baseTitle);
+        SetStatus(AppStrings.Format("● Идёт запись {0:mm\\:ss} · событий: {1} · F8 в любом окне — остановить",
+            "● Recording {0:mm\\:ss} · events: {1} · F8 in any window stops", elapsed, _recorder.EventCount), Theme.Red);
     }
 
     // ----- Helpers -----

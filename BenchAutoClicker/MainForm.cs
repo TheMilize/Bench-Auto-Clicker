@@ -520,7 +520,7 @@ internal sealed partial class MainForm : BufferedForm
             ? new[]
             {
                 AppStrings.T("Открыть редактор и библиотеку макросов", "Open the macro editor and library"),
-                AppStrings.T("Записать новый макрос (F8 — стоп записи)", "Record a new macro (F8 stops recording)"),
+                AppStrings.T("Записать новый макрос (F8 — начать/остановить запись)", "Record a new macro (F8 starts/stops recording)"),
                 AppStrings.T("Добавить макрос из файла (.bmacro или .txt), например присланный другом", "Add a macro from a file (.bmacro or .txt), for example one a friend sent"),
                 AppStrings.Format("Повторять макрос без конца, пока снова не нажата {0}", "Repeat the macro until {0} is pressed again", _hotkeys.Toggle)
             }
@@ -1468,6 +1468,13 @@ internal sealed partial class MainForm : BufferedForm
     private void MainFormKeyDown(object? sender, KeyEventArgs eventArgs)
     {
         HandleLocalHotkey(eventArgs);
+        // F8 in the main window starts a new recording (the editor then uses F8 to stop it).
+        if (!eventArgs.Handled && eventArgs.KeyData == Keys.F8 && !_preferencesOpen && !_closing && ActiveControl is not HotkeyBox)
+        {
+            eventArgs.Handled = true;
+            eventArgs.SuppressKeyPress = true;
+            BeginInvoke(() => ShowMacroEditor(true));
+        }
     }
 
     private void MainFormKeyUp(object? sender, KeyEventArgs eventArgs)

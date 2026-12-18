@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Drawing;
 using BenchAutoClicker;
 
@@ -26,6 +27,12 @@ internal static class MacroChecks
         ("Recorder folds clicks, double-clicks and drags", RecorderMouse),
         ("Recorder keeps modifiers around mouse input", RecorderModifierClick),
         ("Recorder output always parses", RecorderOutputParses),
+        ("Recorder keeps short holds and long mouse presses exact", RecorderExactHolds),
+        ("Recorder turns a mouse path into a few timed moves", RecorderMousePath),
+        ("Steps describe commands in words", () => English(StepsDescribe)),
+        ("Steps move, copy and delete whole blocks", StepsStructure),
+        ("Selections, clipboard fragments and embedded macros keep blocks whole", () => English(StepsRanges)),
+        ("Step fields rebuild the same command", () => English(StepFields)),
         ("Macro library saves, renames and deletes", Library),
         ("Bundled example macros parse", Examples),
         ("Shared file carries called macros", PackageRoundTrip),
@@ -319,6 +326,159 @@ internal static class MacroChecks
         };
         var script = MacroRecordingCompiler.Compile(events);
         Expect(script, "down Ctrl", "wait 100", "click 7 8", "wait 150", "up Ctrl", "wait 100", "down A", "up A");
+    }
+
+    private static void RecorderExactHolds()
+    {
+        // 300 ms is a hold, 80 ms a tap; a long press without moving stays a press, not a click.
+        var events = new List<RecordedEvent>
+        {
+            Key(0, 0x57, true), Key(300, 0x57, false),
+            Key(500, 0x41, true), Key(580, 0x41, false),
+            Button(1000, MacroButton.Left, true, 10, 10), Button(1800, MacroButton.Left, false, 10, 10)
+        };
+        Expect(MacroRecordingCompiler.Compile(events),
+            "hold W 300", "wait 200", "key A", "wait 420", "mdown left 10 10", "wait 800", "mup left 10 10");
+
+        // With compact pauses the time a key or button stays held is still real.
+        var held = new List<RecordedEvent>
+        {
+            Key(0, 0x57, true), Key(100, 0x20, true), Key(150, 0x20, false), Key(2000, 0x57, false),
+            Button(3000, MacroButton.Left, true, 10, 10), Button(3700, MacroButton.Left, false, 10, 10)
+        };
+        Expect(MacroRecordingCompiler.Compile(held, new RecordingOptions(KeepTiming: false)),
+            "down W", "wait 50", "key Space", "wait 1850", "up W", "wait 50", "mdown left 10 10", "wait 700", "mup left 10 10");
+    }
+
+    private static void RecorderMousePath()
+    {
+        // A straight 100 px stroke sampled every 10 ms, a 1 s rest, then a stroke down.
+        var events = new List<RecordedEvent>();
+        for (var step = 0; step <= 10; step++) events.Add(Move(step * 10, step * 10, 0));
+        for (var step = 1; step <= 5; step++) events.Add(Move(1100 + step * 10, 100, step * 20));
+        var script = MacroRecordingCompiler.Compile(events, new RecordingOptions(IncludeMoves: true));
+        Expect(script, "move 0 0", "move 100 0 100", "wait 1010", "move 100 20", "move 100 100 40");
+        Assert(MacroParser.Parse(script).Success, script);
+    }
+
+    private static void English(Action check)
+    {
+        var (ui, culture) = (CultureInfo.CurrentUICulture, CultureInfo.CurrentCulture);
+        CultureInfo.CurrentUICulture = CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try { check(); }
+        finally { (CultureInfo.CurrentUICulture, CultureInfo.CurrentCulture) = (ui, culture); }
+    }
+
+    private static void StepsDescribe()
+    {
+        var steps = MacroSteps.Build("# Farm\nrepeat 3\n  hold W 1.5s\n\n  click right 10 20\n  wait 200..400\nend\nfrobnicate");
+        string Row(MacroStep step) => $"{step.Depth}|{step.Kind}|{step.Title}|{step.Detail}";
+        var rows = steps.Select(Row).ToArray();
+        string[] expected =
+        [
+            "0|Comment|Farm|",
+            "0|Flow|Repeat 3 times|",
+            "1|Keyboard|Hold W|1.5 s",
+            "1|Mouse|Click right|10, 20",
+            "1|Wait|Wait|200 ms – 400 ms",
+            "0|End|End of block|",
+            "0|Other|frobnicate|"
+        ];
+        Assert(rows.SequenceEqual(expected), string.Join("\n", rows));
+        Assert(steps[2].Line == 2 && steps[3].Line == 4, "Steps must keep their script line numbers.");
+        Assert(steps[^1].Error is not null && steps.Take(6).All(step => step.Error is null), "Only the unknown command is an error.");
+        Assert(MacroSteps.Describe("if not window \"Chat\"").Title == "If the window is not «Chat»", MacroSteps.Describe("if not window \"Chat\"").Title);
+        Assert(MacroSteps.Describe("wheel -3").Title == "Scroll down ×3", MacroSteps.Describe("wheel -3").Title);
+    }
+
+    private static void StepsRanges()
+    {
+        string[] lines = ["key A", "repeat 2", "    key B", "    if window \"x\"", "        key C", "    end", "end", "", "key D"];
+        Assert(MacroSteps.Span(lines, 2, 2) == (2, 2), "A plain step is its own span.");
+        Assert(MacroSteps.Span(lines, 4, 8) == (1, 8), "A span leaving a block must take the whole block: " + MacroSteps.Span(lines, 4, 8));
+        Assert(MacroSteps.Span(lines, 0, 3) == (0, 6), "A span entering a block must take it whole: " + MacroSteps.Span(lines, 0, 3));
+        Assert(MacroSteps.Span(lines, 2, 4) == (2, 5), "A span inside a block must only close the inner one: " + MacroSteps.Span(lines, 2, 4));
+
+        var fragment = MacroSteps.Fragment(lines, 3, 4);
+        Assert(fragment.SequenceEqual(["if window \"x\"", "    key C", "end"]), "Fragment: " + string.Join(" | ", fragment));
+        Assert(MacroParser.Parse(string.Join("\n", MacroSteps.Fragment(lines, 0, 8))).Success, "The whole macro copies as a valid script.");
+
+        Assert(MacroSteps.Clean("\r\n\r\nkey A  \r\n\r\nwait 5\r\n\r\n").SequenceEqual(["key A", "", "wait 5"]), "Clean must trim the edges only.");
+        Assert(MacroSteps.Clean("  \n ").Length == 0 && MacroSteps.Embed("X", "\n").Length == 0, "Nothing to insert must stay empty.");
+        var embed = MacroSteps.Embed("Login", "key A\nwait 5\n");
+        Assert(embed.Length == 3 && embed[0].StartsWith('#') && embed[0].Contains("Login", StringComparison.Ordinal) && embed[2] == "wait 5",
+            "Embed: " + string.Join(" | ", embed));
+
+        // Pasting a fragment inside a block indents it to the block.
+        var pasted = MacroSteps.InsertAfter(lines, 2, fragment, out var at);
+        Assert(at == 3 && pasted[3] == "    if window \"x\"" && pasted[4] == "        key C" && MacroParser.Parse(string.Join("\n", pasted)).Success,
+            "Paste: " + string.Join(" | ", pasted));
+
+        var removed = MacroSteps.RemoveRange(lines, 2, 3, out var first, out var count);
+        Assert(first == 2 && count == 4 && removed.SequenceEqual(["key A", "repeat 2", "end", "", "key D"]), "RemoveRange: " + string.Join(" | ", removed));
+        var copy = MacroSteps.DuplicateRange(lines, 0, 0, out var newFirst, out var copied);
+        Assert(newFirst == 1 && copied == 1 && copy[1] == "key A" && copy.Length == 10, "DuplicateRange: " + string.Join(" | ", copy));
+
+        var down = MacroSteps.MoveRange(lines, 0, 1, 1, out var downFirst)!;
+        Assert(downFirst == 1 && down.SequenceEqual(["key D", "key A", "repeat 2", "    key B", "    if window \"x\"", "        key C", "    end", "end", ""]),
+            "MoveRange down: " + string.Join(" | ", down) + " @" + downFirst);
+        Assert(MacroSteps.MoveRange(lines, 0, 8, -1, out _) is null && MacroSteps.MoveRange(lines, 0, 8, 1, out _) is null, "The whole macro cannot move.");
+        Assert(MacroSteps.Move(lines, 8, -1, out var single)!.SequenceEqual(MacroSteps.MoveRange(lines, 8, 8, -1, out var range)!) && single == range,
+            "Move and MoveRange must agree for one step.");
+    }
+
+    private static void StepsStructure()
+    {
+        string[] lines = ["key A", "repeat 2", "    key B", "    if window \"x\"", "        key C", "    end", "end", "", "key D"];
+        Assert(MacroSteps.Unit(lines, 1) == (1, 6) && MacroSteps.Unit(lines, 5) == (3, 5) && MacroSteps.Unit(lines, 2) == (2, 2), "Block units are wrong.");
+
+        var up = MacroSteps.Move(lines, 8, -1, out var upIndex)!;
+        // Blank lines stay where they are; the step moves past them into the block above.
+        Assert(up.SequenceEqual(["key A", "repeat 2", "    key B", "    if window \"x\"", "        key C", "    end", "", "    key D", "end"]) && upIndex == 7,
+            string.Join(" | ", up) + " @" + upIndex);
+        var block = MacroSteps.Move(lines, 1, -1, out var blockIndex)!;
+        Assert(block.SequenceEqual(["repeat 2", "    key B", "    if window \"x\"", "        key C", "    end", "end", "key A", "", "key D"]) && blockIndex == 0,
+            string.Join(" | ", block));
+        Assert(MacroSteps.Move(lines, 0, -1, out _) is null && MacroSteps.Move(lines, 8, 1, out _) is null, "Moving past the edge must be refused.");
+
+        var removed = MacroSteps.Remove(lines, 6, out var count);
+        Assert(count == 6 && removed.SequenceEqual(["key A", "", "key D"]), string.Join(" | ", removed));
+        var copy = MacroSteps.Duplicate(lines, 3, out var copyIndex);
+        Assert(copyIndex == 6 && copy.Length == 12 && copy[6] == "    if window \"x\"" && MacroParser.Parse(string.Join("\n", copy)).Success, string.Join(" | ", copy));
+        var inserted = MacroSteps.InsertAfter(lines, 1, ["wait 5"], out var insertIndex);
+        Assert(insertIndex == 2 && inserted[2] == "    wait 5", string.Join(" | ", inserted));
+        var appended = MacroSteps.InsertAfter([""], -1, ["key Z"], out var appendIndex);
+        Assert(appended.SequenceEqual(["key Z"]) && appendIndex == 0, string.Join(" | ", appended));
+    }
+
+    private static void StepFields()
+    {
+        string[] lines =
+        [
+            "key Ctrl+C x3", "key A", "hold W 1.5s", "down Shift", "type \"Hi \\\"you\\\"\" 30", "click 10 20", "click right",
+            "dclick 5 6 x2", "mdown right 1 2", "mup left", "move 300 400 250", "moverel -5 5", "wheel -3 7 8", "hwheel 2",
+            "wait 200..400", "repeat 5", "repeat", "focus \"Notepad\"", "call \"Other\"", "status \"Step\"",
+            "waitwindow \"Game\" timeout 10s", "if pixel 1 2 #FFFFFF 5"
+        ];
+        foreach (var line in lines)
+        {
+            var template = MacroSteps.Template(line);
+            Assert(template.Compose() == line, $"{line} → {template.Compose()}");
+            Assert(MacroSteps.Validate(line) is null, $"{line}: {MacroSteps.Validate(line)}");
+        }
+        Assert(MacroSteps.Template("if pixel 1 2 #FFFFFF 5").IsRaw, "Conditions are edited as a command line.");
+
+        var hold = MacroSteps.Template("hold W 1.5s");
+        hold.Fields[0].Value = "Ctrl+Space";
+        hold.Fields[1].Value = "800";
+        Assert(hold.Compose() == "hold Ctrl+Space 800", hold.Compose());
+        var click = MacroSteps.Template("click 10 20");
+        click.Fields[0].Value = "middle";
+        click.Fields[1].Value = "";
+        click.Fields[2].Value = "2";
+        Assert(click.Compose() == "click middle x2", click.Compose());
+        Assert(MacroSteps.Validate("hold W") is not null && MacroSteps.Validate("repeat 0") is not null, "Bad steps must not validate.");
+        Assert(!MacroSteps.CanEdit("end") && !MacroSteps.CanEdit("  else") && MacroSteps.CanEdit("break"), "else/end are not editable on their own.");
     }
 
     private static void RecorderOutputParses()
