@@ -19,5 +19,6 @@
     <Compile Include="..\BenchAutoClicker\Macros\MacroPackage.cs" Link="Macros\MacroPackage.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\MacroSteps.cs" Link="Macros\MacroSteps.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\NativeMacroInput.cs" Link="Macros\NativeMacroInput.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\CursorLock.cs" Link="Macros\CursorLock.cs" />
   </ItemGroup>
 </Project>

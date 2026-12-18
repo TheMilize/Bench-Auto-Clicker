@@ -60,6 +60,14 @@ internal sealed class NativeMacroInput : IMacroInput
 
     public void MoveTo(Point point) => Send([MoveInput(point)], false);
 
+    public void MoveBy(int dx, int dy) => Send([new INPUT
+    {
+        Type = InputMouse,
+        Data = new InputUnion { Mouse = new MOUSEINPUT { Dx = dx, Dy = dy, Flags = MouseMove } }
+    }], false);
+
+    public bool IsPointerLocked() => CursorLock.IsLocked();
+
     public Point GetCursor() => NativeInterop.GetCursorPosition();
 
     public bool Button(MacroButton button, bool down)
@@ -209,8 +217,9 @@ internal sealed class NativeMacroInput : IMacroInput
             {
                 Mouse = new MOUSEINPUT
                 {
-                    Dx = (int)Math.Round((x - left) * 65535d / (width - 1)),
-                    Dy = (int)Math.Round((y - top) * 65535d / (height - 1)),
+                    // Windows maps n to pixel ⌊n·size/65536⌋: the smallest n of the wanted pixel lands exactly on it.
+                    Dx = Math.Min(65535, (int)Math.Ceiling((x - left) * 65536d / width)),
+                    Dy = Math.Min(65535, (int)Math.Ceiling((y - top) * 65536d / height)),
                     Flags = MouseMove | MouseAbsolute | MouseVirtualDesk
                 }
             }
@@ -230,6 +239,8 @@ internal sealed class NativeMacroInput : IMacroInput
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint inputCount, INPUT[] inputs, int inputSize);
+
+
 
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKey(uint code, uint mapType);

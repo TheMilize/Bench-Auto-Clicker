@@ -12,6 +12,16 @@ public interface IMacroInput
 
     void MoveTo(Point point);
 
+    /// <summary>Relative device motion, as a mouse sends it: what games read when the cursor is locked.</summary>
+    void MoveBy(int dx, int dy)
+    {
+        var cursor = GetCursor();
+        MoveTo(new Point(cursor.X + dx, cursor.Y + dy));
+    }
+
+    /// <summary>True when an app hid or confined the cursor (typical for a game camera): relative moves are sent as raw motion.</summary>
+    bool IsPointerLocked() => false;
+
     Point GetCursor();
 
     /// <summary>Presses or releases a button at the current cursor. Returns false when a press was blocked.</summary>
@@ -64,6 +74,11 @@ internal sealed class MacroPlayer
     private long _waits;
     private int _iteration;
     private int _depth;
+    /// <summary>The current move is one of several in a row (a recorded path): linear, on one timeline.</summary>
+    private bool _moveChained;
+    /// <summary>When the previous move of the chain is due to end (timestamp), so timer slack never adds up.</summary>
+    private long? _moveEnd;
+    private Point? _moveTarget;
 
     public MacroPlayer(
         IMacroInput input,
@@ -94,6 +109,8 @@ internal sealed class MacroPlayer
     /// <summary>Runs every repetition and returns why the session ended.</summary>
     public async Task<SessionEndReason> RunAsync()
     {
+        // 1 ms timer resolution while a macro plays: smooth mouse paths and exact short pauses.
+        var fineTimer = TimeBeginPeriod(1) == 0;
         try
         {
             for (_iteration = 1; _options.Repeat == 0 || _iteration <= _options.Repeat; _iteration++)
@@ -112,16 +129,28 @@ internal sealed class MacroPlayer
         finally
         {
             ReleaseAll();
+            if (fineTimer) TimeEndPeriod(1);
         }
     }
 
     private async Task RunNodesAsync(IReadOnlyList<MacroNode> nodes)
     {
-        foreach (var node in nodes)
+        for (var index = 0; index < nodes.Count; index++)
         {
+            var node = nodes[index];
             _token.ThrowIfCancellationRequested();
             if (_durationReached()) throw new EndSignal(SessionEndReason.DurationLimit);
             _progress(_iteration, _options.Repeat, node.Line);
+            if (node is MacroMove)
+            {
+                _moveChained = index > 0 && nodes[index - 1] is MacroMove || index + 1 < nodes.Count && nodes[index + 1] is MacroMove;
+                if (!_moveChained) _moveEnd = null;
+            }
+            else
+            {
+                _moveEnd = null;
+                _moveTarget = null;
+            }
             await RunNodeAsync(node).ConfigureAwait(false);
         }
     }
@@ -351,28 +380,55 @@ internal sealed class MacroPlayer
         while (enumerator.MoveNext()) yield return enumerator.GetTextElement();
     }
 
+    /// <summary>
+    /// A single move eases in and out like a hand. Moves in a row (a recorded path) are linear and run on one
+    /// timeline: each starts when the previous one was due to end, so the path keeps its recorded speed.
+    /// A relative move with the cursor locked by a game is sent as raw mouse motion.
+    /// </summary>
     private async Task MoveAsync(MacroMove move)
     {
-        var start = _input.GetCursor();
-        var target = move.Relative ? new Point(start.X + move.Target.X, start.Y + move.Target.Y) : move.Target;
         var duration = Scale(move.DurationMilliseconds);
-        if (duration < 15)
+        var now = _time.GetTimestamp();
+        var start = now;
+        if (_moveChained && _moveEnd is { } previousEnd && _time.GetElapsedTime(previousEnd, now).TotalMilliseconds < 250)
+            start = previousEnd;
+        _moveEnd = start + (long)(duration / 1000 * _time.TimestampFrequency);
+
+        var pointerLocked = _input.IsPointerLocked();
+        if (pointerLocked && !move.Relative)
         {
-            _input.MoveTo(target);
+            // Placing a cursor the game holds only jerks its camera: let the time pass, skip the jump.
+            _moveTarget = null;
+            var wait = _time.GetElapsedTime(now, _moveEnd.Value).TotalMilliseconds;
+            if (wait >= 1) await DelayRawAsync(TimeSpan.FromMilliseconds(wait)).ConfigureAwait(false);
             return;
         }
-        var started = _time.GetTimestamp();
+        var locked = move.Relative && pointerLocked;
+        var from = _moveChained && _moveTarget is { } last ? last : _input.GetCursor();
+        var target = move.Relative ? new Point(from.X + move.Target.X, from.Y + move.Target.Y) : move.Target;
+        var sent = Point.Empty;
         while (true)
         {
-            var progress = Math.Min(1, _time.GetElapsedTime(started).TotalMilliseconds / duration);
-            // Ease in and out so the motion resembles a hand rather than a linear jump.
-            var eased = progress < 0.5 ? 2 * progress * progress : 1 - Math.Pow(-2 * progress + 2, 2) / 2;
-            _input.MoveTo(new Point(
-                start.X + (int)Math.Round((target.X - start.X) * eased),
-                start.Y + (int)Math.Round((target.Y - start.Y) * eased)));
-            if (progress >= 1) return;
-            await DelayRawAsync(TimeSpan.FromMilliseconds(10)).ConfigureAwait(false);
+            var elapsed = _time.GetElapsedTime(start).TotalMilliseconds;
+            var progress = duration <= 0 ? 1 : Math.Clamp(elapsed / duration, 0, 1);
+            var share = _moveChained ? progress : progress < 0.5 ? 2 * progress * progress : 1 - Math.Pow(-2 * progress + 2, 2) / 2;
+            if (locked)
+            {
+                var wanted = new Point((int)Math.Round(move.Target.X * share), (int)Math.Round(move.Target.Y * share));
+                if (wanted != sent) _input.MoveBy(wanted.X - sent.X, wanted.Y - sent.Y);
+                sent = wanted;
+            }
+            else if (progress > 0 || duration <= 0)
+            {
+                _input.MoveTo(new Point(
+                    from.X + (int)Math.Round((target.X - from.X) * share),
+                    from.Y + (int)Math.Round((target.Y - from.Y) * share)));
+            }
+            if (progress >= 1) break;
+            var remaining = duration - elapsed;
+            await DelayRawAsync(TimeSpan.FromMilliseconds(Math.Clamp(remaining, 1, 8))).ConfigureAwait(false);
         }
+        _moveTarget = locked ? null : target;
     }
 
     private async Task WaitUntilAsync(MacroWaitUntil wait)
@@ -449,6 +505,12 @@ internal sealed class MacroPlayer
         _heldButtons.Clear();
         _heldKeys.Clear();
     }
+
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint milliseconds);
+
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint milliseconds);
 
     private sealed class BreakSignal : Exception;
 
