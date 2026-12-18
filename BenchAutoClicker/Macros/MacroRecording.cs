@@ -11,7 +11,9 @@ public enum RecordedKind
     ButtonDown,
     ButtonUp,
     Move,
-    Wheel
+    Wheel,
+    /// <summary>Relative mouse motion from Raw Input (Position holds dx, dy): what games see when the cursor is locked.</summary>
+    RawMove
 }
 
 /// <summary>One raw input event captured by the recorder, with a millisecond timestamp.</summary>
@@ -22,7 +24,9 @@ public readonly record struct RecordedEvent(
     MacroButton Button = MacroButton.Left,
     Point Position = default,
     int Delta = 0,
-    bool Horizontal = false);
+    bool Horizontal = false,
+    /// <summary>The cursor was hidden or held in place by the foreground app (a game camera) at this moment.</summary>
+    bool Locked = false);
 
 public sealed record RecordingOptions(bool IncludeMoves = false, bool KeepTiming = true, int MinimumWaitMilliseconds = 15);
 
@@ -36,12 +40,26 @@ public static class MacroRecordingCompiler
     public const int ClickSlop = 6;
     public const int DoubleClickMilliseconds = 500;
     public const int CompactWaitMilliseconds = 50;
-    private const int MoveSampleMilliseconds = 8;
+    private const int MoveSampleMilliseconds = 4;
+    /// <summary>Paths longer than this are simplified piece by piece, keeping long recordings fast.</summary>
+    private const int SimplifyChunk = 2000;
     private const int MoveSampleDistance = 1;
     /// <summary>The cursor resting longer than this splits a path; the rest becomes a pause.</summary>
     private const int MoveIdleMilliseconds = 100;
-    /// <summary>How far (px) the simplified mouse path may deviate from the recorded one.</summary>
+    /// <summary>How far (px) the simplified mouse path may deviate from the recorded one at the same moment.</summary>
     private const double MovePathTolerance = 3;
+    /// <summary>
+    /// Raw motion is replayed as relative moves when the cursor itself barely moved (a game locked it):
+    /// at least this much raw motion, with the cursor covering less than this share of it.
+    /// </summary>
+    private const double LockedMinimumMotion = 30;
+    private const double LockedCursorShare = 0.25;
+    /// <summary>
+    /// A cursor step this long, far beyond the mouse's own motion, was made by the app (a game centring
+    /// the cursor after a menu closes): it is set instantly instead of being played as a sweep.
+    /// </summary>
+    private const double JumpMinimumDistance = 60;
+    private const double JumpMotionFactor = 4;
 
     public static string Compile(IReadOnlyList<RecordedEvent> rawEvents, RecordingOptions? options = null)
     {
@@ -113,27 +131,26 @@ public static class MacroRecordingCompiler
                         break;
                     }
                     heldButtons[current.Button] = current;
-                    output.Line(current.Time, current.Time,
-                        $"mdown {ButtonName(current.Button)} {current.Position.X} {current.Position.Y}");
+                    output.Line(current.Time, current.Time, $"mdown {ButtonName(current.Button)}{output.At(current)}");
                     break;
                 }
                 case RecordedKind.ButtonUp:
                 {
                     if (!heldButtons.Remove(current.Button, out var down)) break;
-                    if (!options.IncludeMoves && current.Position != down.Position)
+                    if (!options.IncludeMoves && !output.Relative && !current.Locked && current.Position != down.Position)
                     {
                         var duration = Math.Clamp(current.Time - down.Time, 50, 5000);
                         output.Line(current.Time, current.Time,
                             $"move {current.Position.X} {current.Position.Y} {duration}");
                     }
-                    output.Line(current.Time, current.Time,
-                        $"mup {ButtonName(current.Button)} {current.Position.X} {current.Position.Y}", exact: true);
+                    output.Line(current.Time, current.Time, $"mup {ButtonName(current.Button)}{output.At(current)}", exact: true);
                     break;
                 }
                 case RecordedKind.Move:
+                case RecordedKind.RawMove:
                 {
                     var last = index;
-                    while (last + 1 < events.Count && events[last + 1].Kind == RecordedKind.Move) last++;
+                    while (last + 1 < events.Count && events[last + 1].Kind is RecordedKind.Move or RecordedKind.RawMove) last++;
                     EmitPath(events, index, last, output);
                     index = last;
                     break;
@@ -143,7 +160,7 @@ public static class MacroRecordingCompiler
                     var notches = current.Delta / 120;
                     if (notches == 0) notches = Math.Sign(current.Delta);
                     output.Line(current.Time, current.Time,
-                        $"{(current.Horizontal ? "hwheel" : "wheel")} {notches} {current.Position.X} {current.Position.Y}");
+                        $"{(current.Horizontal ? "hwheel" : "wheel")} {notches}{output.At(current)}");
                     break;
                 }
             }
@@ -170,8 +187,9 @@ public static class MacroRecordingCompiler
     }
 
     /// <summary>
-    /// Writes a recorded cursor path as a few smooth moves instead of one line per mouse event.
-    /// Each segment keeps the time the real movement took; resting splits the path so rests stay pauses.
+    /// Writes recorded mouse motion as a few moves instead of one line per mouse event. Each piece keeps
+    /// the time the real movement took; resting splits the path so rests stay pauses. When the cursor was
+    /// locked (a game turning the camera), the raw device motion is written as relative moves instead.
     /// </summary>
     private static void EmitPath(List<RecordedEvent> events, int first, int last, Emitter output)
     {
@@ -179,22 +197,116 @@ public static class MacroRecordingCompiler
         for (var index = first + 1; index <= last + 1; index++)
         {
             if (index <= last && events[index].Time - events[index - 1].Time <= MoveIdleMilliseconds) continue;
+            // Menu (free cursor) and camera (locked cursor) parts of one motion are written separately.
             var run = events.GetRange(start, index - start);
-            var kept = Simplify(run);
-            var previous = run[0];
-            output.Line(previous.Time, previous.Time, $"move {previous.Position.X} {previous.Position.Y}");
-            foreach (var point in kept.Skip(1))
+            var from = 0;
+            for (var split = 1; split <= run.Count; split++)
             {
-                var duration = (int)Math.Clamp(point.Time - previous.Time, 1, 60_000);
-                output.Line(previous.Time, point.Time, $"move {point.Position.X} {point.Position.Y} {duration}");
-                previous = point;
+                if (split < run.Count && run[split].Locked == run[from].Locked) continue;
+                EmitSegment(run.GetRange(from, split - from), output);
+                from = split;
             }
             start = index;
         }
     }
 
-    /// <summary>Ramer–Douglas–Peucker: keeps the points needed to stay within the tolerance of the path.</summary>
-    private static List<RecordedEvent> Simplify(List<RecordedEvent> points)
+    private static void EmitSegment(List<RecordedEvent> segment, Emitter output)
+    {
+        var cursor = segment.Where(item => item.Kind == RecordedKind.Move).ToList();
+        var raw = segment.Where(item => item.Kind == RecordedKind.RawMove).ToList();
+        var rawLength = raw.Sum(item => Length(item.Position));
+        var cursorLength = 0d;
+        for (var point = 1; point < cursor.Count; point++) cursorLength += Distance(cursor[point - 1].Position, cursor[point].Position);
+        var locked = segment[0].Locked ||
+                     rawLength >= LockedMinimumMotion && cursorLength < rawLength * LockedCursorShare;
+        if (locked)
+        {
+            // Only the mouse's own motion turns the camera; where the game keeps the cursor does not matter.
+            output.Relative = true;
+            if (raw.Count > 0) EmitRelative(raw, output);
+            return;
+        }
+        output.Relative = false;
+        if (cursor.Count == 0) return;
+        // Split at jumps the app made itself: each piece starts by setting the cursor, without a sweep.
+        var piece = 0;
+        for (var index = 1; index <= cursor.Count; index++)
+        {
+            if (index < cursor.Count && !IsJump(segment, cursor[index - 1], cursor[index])) continue;
+            EmitAbsolute(cursor.GetRange(piece, index - piece), output);
+            piece = index;
+        }
+    }
+
+    /// <summary>The cursor moved much farther than the mouse did between two positions.</summary>
+    private static bool IsJump(List<RecordedEvent> segment, RecordedEvent before, RecordedEvent after)
+    {
+        var distance = Distance(before.Position, after.Position);
+        if (distance < JumpMinimumDistance) return false;
+        var raw = segment.Where(item => item.Kind == RecordedKind.RawMove && item.Time > before.Time - 2 && item.Time <= after.Time + 2).ToList();
+        // Without Raw Input, a far step within a few milliseconds is just as impossible for a hand.
+        if (raw.Count == 0) return after.Time - before.Time <= 8 && distance >= JumpMinimumDistance * 3;
+        return distance > JumpMotionFactor * raw.Sum(item => Length(item.Position)) + 10;
+    }
+
+    private static double Length(Point delta) => Math.Sqrt((double)delta.X * delta.X + (double)delta.Y * delta.Y);
+
+    private static void EmitAbsolute(List<RecordedEvent> run, Emitter output)
+    {
+        var kept = Simplify(run.Select(item => (item.Position.X, item.Position.Y, item.Time)).ToList());
+        var previous = kept[0];
+        output.Line(previous.Time, previous.Time, $"move {previous.X} {previous.Y}");
+        foreach (var point in kept.Skip(1))
+        {
+            var duration = (int)Math.Clamp(point.Time - previous.Time, 1, 60_000);
+            output.Line(previous.Time, point.Time, $"move {point.X} {point.Y} {duration}");
+            previous = point;
+        }
+    }
+
+    /// <summary>Raw deltas become a virtual path (their running sum), simplified, then written as relative steps.</summary>
+    private static void EmitRelative(List<RecordedEvent> raw, Emitter output)
+    {
+        var path = new List<(int X, int Y, long Time)>(raw.Count + 1) { (0, 0, raw[0].Time) };
+        int x = 0, y = 0;
+        foreach (var item in raw)
+        {
+            x += item.Position.X;
+            y += item.Position.Y;
+            path.Add((x, y, item.Time));
+        }
+        var kept = Simplify(path);
+        var previous = kept[0];
+        foreach (var point in kept.Skip(1))
+        {
+            if (point.X == previous.X && point.Y == previous.Y) continue;
+            var duration = (int)Math.Clamp(point.Time - previous.Time, 1, 60_000);
+            output.Line(previous.Time, point.Time, $"moverel {point.X - previous.X} {point.Y - previous.Y} {duration}");
+            previous = point;
+        }
+    }
+
+    /// <summary>
+    /// Ramer–Douglas–Peucker with the synchronized distance: a point is dropped only if, at its moment,
+    /// the straight constant-speed move between the kept points would be within the tolerance of it.
+    /// So both the shape and the speed of the movement survive.
+    /// </summary>
+    private static List<(int X, int Y, long Time)> Simplify(List<(int X, int Y, long Time)> points)
+    {
+        if (points.Count > SimplifyChunk)
+        {
+            var result = new List<(int X, int Y, long Time)>();
+            for (var from = 0; from < points.Count - 1; from += SimplifyChunk)
+            {
+                var piece = SimplifyPiece(points.GetRange(from, Math.Min(SimplifyChunk + 1, points.Count - from)));
+                result.AddRange(result.Count == 0 ? piece : piece.Skip(1));
+            }
+            return result;
+        }
+        return SimplifyPiece(points);
+    }
+
+    private static List<(int X, int Y, long Time)> SimplifyPiece(List<(int X, int Y, long Time)> points)
     {
         if (points.Count <= 2) return points;
         var keep = new bool[points.Count];
@@ -206,9 +318,16 @@ public static class MacroRecordingCompiler
             var (from, to) = stack.Pop();
             var farthest = -1;
             var distance = MovePathTolerance;
+            var a = points[from];
+            var b = points[to];
             for (var index = from + 1; index < to; index++)
             {
-                var candidate = SegmentDistance(points[index].Position, points[from].Position, points[to].Position);
+                var p = points[index];
+                var span = b.Time - a.Time;
+                var t = span <= 0 ? 0 : Math.Clamp((p.Time - a.Time) / (double)span, 0, 1);
+                var candidate = Math.Sqrt(Math.Pow(p.X - (a.X + t * (b.X - a.X)), 2) + Math.Pow(p.Y - (a.Y + t * (b.Y - a.Y)), 2));
+                // Points recorded at the same millisecond still have to stay on the path.
+                if (span <= 0) candidate = Math.Max(candidate, SegmentDistance(new Point(p.X, p.Y), new Point(a.X, a.Y), new Point(b.X, b.Y)));
                 if (candidate > distance)
                 {
                     distance = candidate;
@@ -256,8 +375,17 @@ public static class MacroRecordingCompiler
         var keysDown = new HashSet<ushort>();
         var buttonsDown = new HashSet<MacroButton>();
         RecordedEvent? lastMove = null;
+        RecordedEvent? skippedMove = null;
         foreach (var raw in rawEvents.OrderBy(item => item.Time))
         {
+            // A thinned-out cursor position is restored when the motion ends: the path must end where the cursor stopped.
+            if (skippedMove is { } skipped && (raw.Kind is not (RecordedKind.Move or RecordedKind.RawMove) ||
+                                              raw.Time - skipped.Time > MoveIdleMilliseconds))
+            {
+                result.Add(skipped);
+                lastMove = skipped;
+                skippedMove = null;
+            }
             var item = raw.Kind is RecordedKind.KeyDown or RecordedKind.KeyUp
                 ? raw with { Key = MacroKeys.Normalize(raw.Key) }
                 : raw;
@@ -277,10 +405,28 @@ public static class MacroRecordingCompiler
                     break;
                 case RecordedKind.Move:
                     if (!options.IncludeMoves) continue;
-                    if (lastMove is { } previous &&
-                        (item.Time - previous.Time < MoveSampleMilliseconds || Distance(previous.Position, item.Position) < MoveSampleDistance))
+                    // The same spot as the latest position (kept or not): nothing new.
+                    if ((skippedMove ?? lastMove) is { } previous && Distance(previous.Position, item.Position) < MoveSampleDistance)
                         continue;
+                    if (lastMove is { } recent && item.Time - recent.Time < MoveSampleMilliseconds)
+                    {
+                        skippedMove = item;
+                        continue;
+                    }
                     lastMove = item;
+                    skippedMove = null;
+                    break;
+                case RecordedKind.RawMove:
+                    if (!options.IncludeMoves || item.Position.IsEmpty) continue;
+                    // Sum high-rate device motion into short buckets: nothing is lost, far fewer points.
+                    var bucket = result.FindLastIndex(other => other.Kind == RecordedKind.RawMove);
+                    if (bucket >= 0 && item.Time - result[bucket].Time < MoveSampleMilliseconds &&
+                        result.Skip(bucket + 1).All(other => other.Kind == RecordedKind.Move))
+                    {
+                        var merged = result[bucket];
+                        result[bucket] = merged with { Position = new Point(merged.Position.X + item.Position.X, merged.Position.Y + item.Position.Y) };
+                        continue;
+                    }
                     break;
                 case RecordedKind.Wheel:
                     if (item.Delta == 0) continue;
@@ -295,6 +441,7 @@ public static class MacroRecordingCompiler
             }
             result.Add(item);
         }
+        if (skippedMove is { } tail) result.Add(tail);
         return result;
     }
 
@@ -324,6 +471,12 @@ public static class MacroRecordingCompiler
         private int _lastClickIndex = -1;
         private RecordedEvent _lastClick;
 
+        /// <summary>The cursor is locked (relative moves): buttons and wheel act where it is, without coordinates.</summary>
+        public bool Relative { get; set; }
+
+        /// <summary>The position of a button or wheel event, unless the cursor was locked then (it acts where it is).</summary>
+        public string At(RecordedEvent item) => Relative || item.Locked ? string.Empty : $" {item.Position.X} {item.Position.Y}";
+
         /// <param name="exact">Keep the real pause before this line even in compact mode (hold times).</param>
         public void Line(long start, long end, string text, bool exact = false)
         {
@@ -340,16 +493,16 @@ public static class MacroRecordingCompiler
                 down.Button == MacroButton.Left && _lastClick.Button == MacroButton.Left &&
                 down.Time - _lastClick.Time < DoubleClickMilliseconds &&
                 Distance(down.Position, _lastClick.Position) <= ClickSlop &&
-                _lines[_lastClickIndex].StartsWith("click ", StringComparison.Ordinal))
+                (_lines[_lastClickIndex] == "click" || _lines[_lastClickIndex].StartsWith("click ", StringComparison.Ordinal)))
             {
-                _lines[_lastClickIndex] = $"dclick {_lastClick.Position.X} {_lastClick.Position.Y}";
+                _lines[_lastClickIndex] = $"dclick{At(_lastClick)}".TrimEnd();
                 _lastEnd = upTime;
                 _lastClickIndex = -1;
                 return;
             }
             var text = down.Button == MacroButton.Left
-                ? $"click {down.Position.X} {down.Position.Y}"
-                : $"click {ButtonName(down.Button)} {down.Position.X} {down.Position.Y}";
+                ? $"click{At(down)}"
+                : $"click {ButtonName(down.Button)}{At(down)}";
             AppendWait(down.Time);
             _lines.Add(text);
             _lastEnd = upTime;
@@ -361,12 +514,13 @@ public static class MacroRecordingCompiler
         {
             if (_lastEnd is not { } lastEnd) return;
             var gap = start - lastEnd;
+            if (gap < options.MinimumWaitMilliseconds) return; // continuous motion and quick sequences: no pause
             if (!options.KeepTiming && !exact)
             {
-                _lines.Add($"wait {CompactWaitMilliseconds}");
+                _lines.Add($"wait {Math.Min(gap, CompactWaitMilliseconds)}");
                 return;
             }
-            if (gap >= options.MinimumWaitMilliseconds) _lines.Add($"wait {FormatDuration(gap)}");
+            _lines.Add($"wait {FormatDuration(gap)}");
         }
 
         public override string ToString()
