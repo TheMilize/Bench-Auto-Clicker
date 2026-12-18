@@ -16,6 +16,8 @@ Version 2.3 adds **macros**: record or write long keyboard-and-mouse scripts wit
 
 Version 2.4 adds [sharing macros](#share-and-add-macros), [built-in updates and uninstall](#updates-and-uninstall).
 
+Version 2.5 adds a [visual step editor](#steps-view) and more accurate recording: key and mouse holds keep their real length.
+
 Version 2.0 introduces a graphite/cyan interface, draggable numeric tracks, hold-to-repeat steppers, quick presets for every mode, physical-click and duration limits, live session metrics, and automatic settings saves. Enter `0` in a limit field to run without that limit (displayed as `∞`). A double-click counts as two clicks; an odd limit stops before the next double-click would exceed it.
 
 ## Modes
@@ -57,7 +59,7 @@ Clicks on the Bench Auto Clicker window itself are skipped automatically. The cl
 
 ## Macros
 
-Select **Macros**, then **Editor…** to manage the library or **● Record** to capture a new macro. Recording starts after a 3-second countdown and stops with **F8**; the editor minimizes while recording. Shortcuts (`key Ctrl+C`), long presses (`hold W 2s`), clicks, double-clicks, drags and scrolling are folded into readable commands, with real or compact pauses. Optionally record the mouse path. Input on Bench Auto Clicker windows and injected input are not recorded.
+Select **Macros**, then **Editor…** to manage the library or **● Record** to capture a new macro. Recording starts after a 3-second countdown and stops with **F8**. While the editor is open, **F8** pressed in any window starts recording at once (F8 during the countdown skips it); F8 in the main window opens the editor and starts recording. The editor stays visible and shows the time and the number of recorded events. Shortcuts (`key Ctrl+C`), long presses (`hold W 2s`), clicks, double-clicks, drags and scrolling are folded into readable commands, with real or compact pauses. Optionally record the mouse path. Input on Bench Auto Clicker windows and injected input are not recorded.
 
 ```text
 key Win+R
@@ -79,6 +81,16 @@ end
 Commands: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`, `mdown`/`mup`, `move`/`moverel` (optional smooth duration), `wheel`/`hwheel`, `wait` (ms, `s`, `m`, `h`, or a `min..max` range), `repeat [N] … end`, `while [not] … end`, `if [not] … else … end`, `waitpixel`, `waitwindow`, `waituntil`, `focus`, `call`, `status`, `break`, `stop`. Conditions are `pixel X Y #RRGGBB [tolerance]` and `window "title text"`. The editor's **Help** lists every command and key name, **Insert** adds templates and can capture the cursor position or the color under the cursor, and errors are shown with their line number.
 
 **∞ Until F6** repeats the selected macro until the start/stop key is pressed again (same as repeats = 0); press it again to return to the previous count. F6 and the emergency stop work during playback. Stopping releases every held key and mouse button. Click and time limits apply to macros too. Key presses aimed at a Bench Auto Clicker window are skipped, and a macro that would press the start/stop or emergency shortcut is rejected before it starts. Macros are stored as `.bmacro` text files in `%LOCALAPPDATA%\BenchAutoClicker\Macros` .
+
+### Steps view
+
+The editor shows a macro as a list of steps: an icon per command type, a plain description ("Hold W — 1.5 s", "Click right — 10, 20"), block nesting and broken lines in red. **✎ Edit** (double-click, Enter, F2) opens a form with separate fields: press the shortcut itself, take a position from the cursor, choose a mouse button; the result is checked before it is saved. **↑ / ↓** (Alt+↑/↓) move a step or a whole block, **Copy** (Ctrl+D) duplicates it, **Delete** removes it, **+ Step** inserts a command after the selected one. **</> Text** switches to the script text; both views edit the same macro.
+
+Select several steps with Shift/Ctrl+click (Ctrl+A for all), then **Copy** (Ctrl+C), cut (Ctrl+X) and **Paste** (Ctrl+V) after the selected step, in the same or another macro; a selection that touches a block takes the whole block. The clipboard holds plain script text, so steps can also be pasted into the text view or a chat. To put one macro into the middle of another, right-click it in the library (or use **Insert → Another macro from the library**): **Insert its steps** embeds a copy you can change independently, **Insert a call** adds `call "Name"`, so later changes to that macro apply. **Copy the whole macro** puts the entire script on the clipboard.
+
+### Recording accuracy
+
+Input is captured on a dedicated thread using the system timestamps of each event, so a busy window no longer stretches or cuts holds. A key held for 150 ms or more becomes `hold K <time>`, a mouse button held for 250 ms or more becomes `mdown`/`wait`/`mup`, and releases keep their exact timing even with compact pauses. A recorded mouse path is simplified to the points that matter. Single `key` presses are held for 30 ms so games register them.
 
 ### Share and add macros
 
@@ -140,6 +152,8 @@ Bench Auto Clicker — автономный многорежимный авто�
 
 Версия 2.4 добавляет [обмен макросами](#поделиться-и-добавить-макрос), [встроенное обновление и удаление](#обновление-и-удаление).
 
+Версия 2.5 добавляет [визуальный редактор шагов](#шаги) и более точную запись: зажатия клавиш и кнопок мыши сохраняют реальную длительность.
+
 В версии 2.0: новый графитовый интерфейс с голубым акцентом, интерактивные дорожки числовых полей, удержание `+/−`, быстрые пресеты, лимиты физических кликов и времени, статистика сессии и автоматическое сохранение настроек. `0` отключает соответствующий лимит (отображается `∞`). Двойной клик считается за два: нечётный лимит завершает сессию до следующего двойного клика, который превысил бы ограничение.
 
 ## Режимы
@@ -181,11 +195,21 @@ Bench Auto Clicker — автономный многорежимный авто�
 
 ## Макросы
 
-Выберите режим **Макросы**, затем **Редактор…** для работы с библиотекой или **● Запись** для новой записи. Запись начинается через 3 секунды и останавливается клавишей **F8**; на время записи редактор сворачивается. Сочетания (`key Ctrl+C`), долгие нажатия (`hold W 2s`), клики, двойные клики, перетаскивания и прокрутка превращаются в читаемые команды с реальными или короткими паузами. Траекторию мыши можно записывать по желанию. Ввод в окнах Bench Auto Clicker и программный ввод не записываются.
+Выберите режим **Макросы**, затем **Редактор…** для работы с библиотекой или **● Запись** для новой записи. Запись начинается через 3 секунды и останавливается клавишей **F8**. Пока открыт редактор, **F8** в любом окне сразу начинает запись (F8 во время отсчёта пропускает его); F8 в главном окне открывает редактор и начинает запись. Редактор не сворачивается и показывает время и число записанных событий. Сочетания (`key Ctrl+C`), долгие нажатия (`hold W 2s`), клики, двойные клики, перетаскивания и прокрутка превращаются в читаемые команды с реальными или короткими паузами. Траекторию мыши можно записывать по желанию. Ввод в окнах Bench Auto Clicker и программный ввод не записываются.
 
 Команды: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`, `mdown`/`mup`, `move`/`moverel` (с необязательной длительностью плавного движения), `wheel`/`hwheel`, `wait` (мс, `s`, `m`, `h` или диапазон `min..max`), `repeat [N] … end`, `while [not] … end`, `if [not] … else … end`, `waitpixel`, `waitwindow`, `waituntil`, `focus`, `call`, `status`, `break`, `stop`. Условия: `pixel X Y #RRGGBB [допуск]` и `window "часть заголовка"`. Кнопка **Справка** в редакторе содержит все команды и названия клавиш, **Вставить** добавляет шаблоны и умеет захватывать позицию курсора и цвет под ним, ошибки показываются с номером строки.
 
 **∞ До F6** повторяет выбранный макрос, пока снова не нажата клавиша запуска/остановки (то же, что «Повторов = 0»); повторное нажатие возвращает прежнее число. F6 и аварийная остановка работают во время воспроизведения. Остановка отпускает все зажатые клавиши и кнопки мыши. Лимиты кликов и времени действуют и для макросов. Нажатия, направленные в окно Bench Auto Clicker, пропускаются, а макрос, который нажимал бы сочетание запуска/остановки или аварийной остановки, отклоняется до старта. Макросы хранятся как текстовые файлы `.bmacro` в `%LOCALAPPDATA%\BenchAutoClicker\Macros`, .
+
+### Шаги
+
+Редактор показывает макрос списком шагов: значок по типу команды, понятное описание («Удерживать W — 1,5 с», «Клик правой — 10, 20»), вложенность блоков и ошибочные строки красным. **✎ Изменить** (двойной щелчок, Enter, F2) открывает форму с отдельными полями: можно просто нажать нужное сочетание, взять координаты с курсора, выбрать кнопку мыши; результат проверяется до сохранения. **↑ / ↓** (Alt+↑/↓) перемещают шаг или весь блок, **Копия** (Ctrl+D) дублирует, **Удалить** удаляет, **+ Шаг** вставляет команду после выбранной. **</> Текст** переключает на текст сценария; оба вида редактируют один и тот же макрос.
+
+Несколько шагов выделяются Shift/Ctrl+щелчком (Ctrl+A — все); затем **Копировать** (Ctrl+C), вырезать (Ctrl+X) и **Вставить** (Ctrl+V) после выбранного шага — в том же или другом макросе; если выделение задевает блок, он берётся целиком. В буфер попадает обычный текст сценария, поэтому шаги можно вставить и в текстовый вид, и в чат. Чтобы вставить один макрос в середину другого, щёлкните его правой кнопкой в библиотеке (или **Вставить → Другой макрос из библиотеки**): **Вставить его шаги** встраивает копию, которую можно менять отдельно, **Вставить вызов** добавляет `call "Имя"` — тогда последующие изменения того макроса будут учитываться. **Копировать весь макрос** кладёт весь сценарий в буфер обмена.
+
+### Точность записи
+
+Ввод перехватывается в отдельном потоке с системным временем каждого события, поэтому занятое окно больше не растягивает и не обрезает зажатия. Клавиша, зажатая на 150 мс и дольше, записывается как `hold K <время>`, кнопка мыши от 250 мс — как `mdown`/`wait`/`mup`, а отпускания сохраняют точное время даже с короткими паузами. Записанная траектория мыши упрощается до значимых точек. Одиночное нажатие `key` удерживается 30 мс, чтобы его замечали игры.
 
 ### Поделиться и добавить макрос
 

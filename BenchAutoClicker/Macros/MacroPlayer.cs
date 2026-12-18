@@ -43,6 +43,8 @@ public sealed class MacroRuntimeException(int line, string message)
 internal sealed class MacroPlayer
 {
     public const int RepeatGapMilliseconds = 20;
+    /// <summary>How long a "key" press is held during playback.</summary>
+    public const int KeyTapMilliseconds = 30;
     public const int ConditionPollMilliseconds = 50;
     public const int MaximumCallDepth = 8;
 
@@ -132,7 +134,7 @@ internal sealed class MacroPlayer
                 for (var time = 0; time < press.Times; time++)
                 {
                     if (time > 0) await PauseAsync(RepeatGapMilliseconds).ConfigureAwait(false);
-                    PressCombo(press.Keys, press.Line);
+                    await PressComboAsync(press.Keys).ConfigureAwait(false);
                 }
                 break;
             case MacroKeyState state:
@@ -247,7 +249,11 @@ internal sealed class MacroPlayer
         }
     }
 
-    private void PressCombo(ushort[] keys, int line)
+    /// <summary>
+    /// Presses a key or shortcut for a short, real moment. Games read the keyboard once per frame,
+    /// so a press released in the same instant is often missed.
+    /// </summary>
+    private async Task PressComboAsync(ushort[] keys)
     {
         var pressed = new List<ushort>(keys.Length);
         try
@@ -257,6 +263,7 @@ internal sealed class MacroPlayer
                 if (!KeyDown(key)) break;
                 pressed.Add(key);
             }
+            if (pressed.Count == keys.Length) await Task.Delay(KeyTapMilliseconds, _token).ConfigureAwait(false);
         }
         finally
         {

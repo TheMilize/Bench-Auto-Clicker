@@ -29,13 +29,19 @@ public sealed record RecordingOptions(bool IncludeMoves = false, bool KeepTiming
 /// <summary>Turns a raw event stream into a compact, readable macro script.</summary>
 public static class MacroRecordingCompiler
 {
-    public const int TapMilliseconds = 500;
-    public const int ClickMilliseconds = 600;
+    /// <summary>A key held at least this long is recorded as "hold" with its real duration.</summary>
+    public const int TapMilliseconds = 150;
+    /// <summary>A button held longer than this (or dragged) is recorded as press, pause and release.</summary>
+    public const int ClickMilliseconds = 250;
     public const int ClickSlop = 6;
     public const int DoubleClickMilliseconds = 500;
     public const int CompactWaitMilliseconds = 50;
-    private const int MoveSampleMilliseconds = 40;
-    private const int MoveSampleDistance = 4;
+    private const int MoveSampleMilliseconds = 8;
+    private const int MoveSampleDistance = 1;
+    /// <summary>The cursor resting longer than this splits a path; the rest becomes a pause.</summary>
+    private const int MoveIdleMilliseconds = 100;
+    /// <summary>How far (px) the simplified mouse path may deviate from the recorded one.</summary>
+    private const double MovePathTolerance = 3;
 
     public static string Compile(IReadOnlyList<RecordedEvent> rawEvents, RecordingOptions? options = null)
     {
@@ -67,7 +73,7 @@ public static class MacroRecordingCompiler
                     }
                     else if (heldModifiers.Remove(current.Key))
                     {
-                        output.Line(current.Time, current.Time, $"up {MacroKeys.Name(current.Key)}");
+                        output.Line(current.Time, current.Time, $"up {MacroKeys.Name(current.Key)}", exact: true);
                     }
                     break;
                 }
@@ -91,8 +97,9 @@ public static class MacroRecordingCompiler
                     break;
                 }
                 case RecordedKind.KeyUp:
+                    // The pause before a release is the hold time: keep it even with compact pauses.
                     if (heldKeys.Remove(current.Key))
-                        output.Line(current.Time, current.Time, $"up {MacroKeys.Name(current.Key)}");
+                        output.Line(current.Time, current.Time, $"up {MacroKeys.Name(current.Key)}", exact: true);
                     break;
                 case RecordedKind.ButtonDown:
                 {
@@ -120,12 +127,17 @@ public static class MacroRecordingCompiler
                             $"move {current.Position.X} {current.Position.Y} {duration}");
                     }
                     output.Line(current.Time, current.Time,
-                        $"mup {ButtonName(current.Button)} {current.Position.X} {current.Position.Y}");
+                        $"mup {ButtonName(current.Button)} {current.Position.X} {current.Position.Y}", exact: true);
                     break;
                 }
                 case RecordedKind.Move:
-                    output.Line(current.Time, current.Time, $"move {current.Position.X} {current.Position.Y}");
+                {
+                    var last = index;
+                    while (last + 1 < events.Count && events[last + 1].Kind == RecordedKind.Move) last++;
+                    EmitPath(events, index, last, output);
+                    index = last;
                     break;
+                }
                 case RecordedKind.Wheel:
                 {
                     var notches = current.Delta / 120;
@@ -155,6 +167,69 @@ public static class MacroRecordingCompiler
             output.Line(at, at, $"down {MacroKeys.Name(key)}");
         }
         pending.Clear();
+    }
+
+    /// <summary>
+    /// Writes a recorded cursor path as a few smooth moves instead of one line per mouse event.
+    /// Each segment keeps the time the real movement took; resting splits the path so rests stay pauses.
+    /// </summary>
+    private static void EmitPath(List<RecordedEvent> events, int first, int last, Emitter output)
+    {
+        var start = first;
+        for (var index = first + 1; index <= last + 1; index++)
+        {
+            if (index <= last && events[index].Time - events[index - 1].Time <= MoveIdleMilliseconds) continue;
+            var run = events.GetRange(start, index - start);
+            var kept = Simplify(run);
+            var previous = run[0];
+            output.Line(previous.Time, previous.Time, $"move {previous.Position.X} {previous.Position.Y}");
+            foreach (var point in kept.Skip(1))
+            {
+                var duration = (int)Math.Clamp(point.Time - previous.Time, 1, 60_000);
+                output.Line(previous.Time, point.Time, $"move {point.Position.X} {point.Position.Y} {duration}");
+                previous = point;
+            }
+            start = index;
+        }
+    }
+
+    /// <summary>Ramer–Douglas–Peucker: keeps the points needed to stay within the tolerance of the path.</summary>
+    private static List<RecordedEvent> Simplify(List<RecordedEvent> points)
+    {
+        if (points.Count <= 2) return points;
+        var keep = new bool[points.Count];
+        keep[0] = keep[^1] = true;
+        var stack = new Stack<(int First, int Last)>();
+        stack.Push((0, points.Count - 1));
+        while (stack.Count > 0)
+        {
+            var (from, to) = stack.Pop();
+            var farthest = -1;
+            var distance = MovePathTolerance;
+            for (var index = from + 1; index < to; index++)
+            {
+                var candidate = SegmentDistance(points[index].Position, points[from].Position, points[to].Position);
+                if (candidate > distance)
+                {
+                    distance = candidate;
+                    farthest = index;
+                }
+            }
+            if (farthest < 0) continue;
+            keep[farthest] = true;
+            stack.Push((from, farthest));
+            stack.Push((farthest, to));
+        }
+        return points.Where((_, index) => keep[index]).ToList();
+    }
+
+    private static double SegmentDistance(Point point, Point a, Point b)
+    {
+        double dx = b.X - a.X, dy = b.Y - a.Y;
+        var lengthSquared = dx * dx + dy * dy;
+        if (lengthSquared == 0) return Distance(point, a);
+        var t = Math.Clamp(((point.X - a.X) * dx + (point.Y - a.Y) * dy) / lengthSquared, 0, 1);
+        return Math.Sqrt(Math.Pow(point.X - (a.X + t * dx), 2) + Math.Pow(point.Y - (a.Y + t * dy), 2));
     }
 
     private static int FindButtonUp(List<RecordedEvent> events, int downIndex, MacroButton button)
@@ -249,9 +324,10 @@ public static class MacroRecordingCompiler
         private int _lastClickIndex = -1;
         private RecordedEvent _lastClick;
 
-        public void Line(long start, long end, string text)
+        /// <param name="exact">Keep the real pause before this line even in compact mode (hold times).</param>
+        public void Line(long start, long end, string text, bool exact = false)
         {
-            AppendWait(start);
+            AppendWait(start, exact);
             _lines.Add(text);
             _lastEnd = Math.Max(_lastEnd ?? end, end);
             _lastClickIndex = -1;
@@ -281,11 +357,11 @@ public static class MacroRecordingCompiler
             _lastClick = down;
         }
 
-        private void AppendWait(long start)
+        private void AppendWait(long start, bool exact = false)
         {
             if (_lastEnd is not { } lastEnd) return;
             var gap = start - lastEnd;
-            if (!options.KeepTiming)
+            if (!options.KeepTiming && !exact)
             {
                 _lines.Add($"wait {CompactWaitMilliseconds}");
                 return;
