@@ -14,6 +14,8 @@ namespace BenchAutoClicker;
 /// thread that installed it; on a busy UI thread callbacks arrive late and, past the system timeout,
 /// are skipped. A missed key-up made a key look held until the end of the recording. Timestamps come
 /// from the input event itself, not from when the callback ran, so hold durations stay exact.
+/// Mouse motion is also read through Raw Input: games lock the cursor and turn the camera from the
+/// device's relative motion, which the cursor position does not show.
 /// </remarks>
 internal sealed class MacroHookRecorder : IDisposable
 {
@@ -25,6 +27,13 @@ internal sealed class MacroHookRecorder : IDisposable
     private const uint MouseInjected = 0x01;
     private const uint GaRoot = 2;
     private const uint WmQuit = 0x0012;
+    private const uint WmInput = 0x00FF;
+    private const uint RidevInputSink = 0x00000100;
+    private const uint RidevRemove = 0x00000001;
+    private const uint RidInput = 0x10000003;
+    private const uint RimTypeMouse = 0;
+    private const ushort MouseMoveAbsolute = 0x01;
+    private static readonly IntPtr MessageOnlyParent = new(-3);
 
     private readonly HookProc _keyboardProc;
     private readonly HookProc _mouseProc;
@@ -82,6 +91,8 @@ internal sealed class MacroHookRecorder : IDisposable
         {
             var keyboard = IntPtr.Zero;
             var mouse = IntPtr.Zero;
+            var rawWindow = IntPtr.Zero;
+            var rawRegistered = false;
             try
             {
                 _threadId = GetCurrentThreadId();
@@ -90,6 +101,13 @@ internal sealed class MacroHookRecorder : IDisposable
                 if (keyboard == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
                 mouse = SetWindowsHookEx(MouseHook, _mouseProc, module, 0);
                 if (mouse == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+                // Optional: without Raw Input only the cursor position is recorded.
+                rawWindow = CreateWindowEx(0, "STATIC", string.Empty, 0, 0, 0, 0, 0, MessageOnlyParent, IntPtr.Zero, module, IntPtr.Zero);
+                if (rawWindow != IntPtr.Zero)
+                {
+                    RAWINPUTDEVICE[] devices = [new RAWINPUTDEVICE { UsagePage = 1, Usage = 2, Flags = RidevInputSink, Target = rawWindow }];
+                    rawRegistered = RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                }
                 _startTick = unchecked((uint)Environment.TickCount);
                 _clock.Restart();
             }
@@ -104,6 +122,7 @@ internal sealed class MacroHookRecorder : IDisposable
                 {
                     while (GetMessage(out var message, IntPtr.Zero, 0, 0) > 0)
                     {
+                        if (message.Message == WmInput) ReadRawInput(message.LParam, message.Time);
                         TranslateMessage(ref message);
                         DispatchMessage(ref message);
                     }
@@ -113,6 +132,12 @@ internal sealed class MacroHookRecorder : IDisposable
             {
                 if (keyboard != IntPtr.Zero) UnhookWindowsHookEx(keyboard);
                 if (mouse != IntPtr.Zero) UnhookWindowsHookEx(mouse);
+                if (rawRegistered)
+                {
+                    RAWINPUTDEVICE[] remove = [new RAWINPUTDEVICE { UsagePage = 1, Usage = 2, Flags = RidevRemove, Target = IntPtr.Zero }];
+                    RegisterRawInputDevices(remove, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+                }
+                if (rawWindow != IntPtr.Zero) DestroyWindow(rawWindow);
             }
         })
         {
@@ -184,7 +209,7 @@ internal sealed class MacroHookRecorder : IDisposable
                 switch ((int)message)
                 {
                     case 0x0200:
-                        Add(new RecordedEvent(time, RecordedKind.Move, Position: point));
+                        Add(new RecordedEvent(time, RecordedKind.Move, Position: point, Locked: CursorLock.IsLocked()));
                         break;
                     case 0x0201: Button(MacroButton.Left, true, point, time); break;
                     case 0x0202: Button(MacroButton.Left, false, point, time); break;
@@ -205,6 +230,32 @@ internal sealed class MacroHookRecorder : IDisposable
         return CallNextHookEx(IntPtr.Zero, code, message, data);
     }
 
+    /// <summary>Relative motion of a physical mouse (no device handle means injected input: skipped).</summary>
+    private void ReadRawInput(IntPtr handle, uint time)
+    {
+        var headerSize = (uint)Marshal.SizeOf<RAWINPUTHEADER>();
+        uint size = 0;
+        if (GetRawInputData(handle, RidInput, IntPtr.Zero, ref size, headerSize) != 0 || size == 0) return;
+        var buffer = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (GetRawInputData(handle, RidInput, buffer, ref size, headerSize) != size) return;
+            var header = Marshal.PtrToStructure<RAWINPUTHEADER>(buffer);
+            if (header.Type != RimTypeMouse || header.Device == IntPtr.Zero) return;
+            var mouse = buffer + (int)headerSize;
+            var flags = (ushort)Marshal.ReadInt16(mouse);
+            if ((flags & MouseMoveAbsolute) != 0) return; // tablets and remote desktops report positions, not motion
+            var dx = Marshal.ReadInt32(mouse, 12);
+            var dy = Marshal.ReadInt32(mouse, 16);
+            if (dx == 0 && dy == 0) return;
+            Add(new RecordedEvent(Time(time), RecordedKind.RawMove, Position: new Point(dx, dy), Locked: CursorLock.IsLocked()));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     private void Button(MacroButton button, bool down, Point point, long time)
     {
         if (down)
@@ -219,7 +270,7 @@ internal sealed class MacroHookRecorder : IDisposable
         {
             return;
         }
-        Add(new RecordedEvent(time, down ? RecordedKind.ButtonDown : RecordedKind.ButtonUp, Button: button, Position: point));
+        Add(new RecordedEvent(time, down ? RecordedKind.ButtonDown : RecordedKind.ButtonUp, Button: button, Position: point, Locked: CursorLock.IsLocked()));
     }
 
     private void Add(RecordedEvent item)
@@ -293,6 +344,39 @@ internal sealed class MacroHookRecorder : IDisposable
 
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyWindow(IntPtr window);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetRawInputData(IntPtr rawInput, uint command, IntPtr data, ref uint size, uint headerSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RAWINPUTDEVICE
+    {
+        public ushort UsagePage;
+        public ushort Usage;
+        public uint Flags;
+        public IntPtr Target;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RAWINPUTHEADER
+    {
+        public uint Type;
+        public uint Size;
+        public IntPtr Device;
+        public IntPtr WParam;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MSG

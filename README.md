@@ -90,7 +90,7 @@ Select several steps with Shift/Ctrl+click (Ctrl+A for all), then **Copy** (Ctrl
 
 ### Recording accuracy
 
-Input is captured on a dedicated thread using the system timestamps of each event, so a busy window no longer stretches or cuts holds. A key held for 150 ms or more becomes `hold K <time>`, a mouse button held for 250 ms or more becomes `mdown`/`wait`/`mup`, and releases keep their exact timing even with compact pauses. A recorded mouse path is simplified to the points that matter. Single `key` presses are held for 30 ms so games register them.
+Input is captured on a dedicated thread using the system timestamps of each event, so a busy window no longer stretches or cuts holds. A key held for 150 ms or more becomes `hold K <time>`, a mouse button held for 250 ms or more becomes `mdown`/`wait`/`mup`, and releases keep their exact timing even with compact pauses. A recorded mouse path keeps its shape and speed (simplified to the points that matter) and plays back smoothly at the recorded pace. In games that lock the cursor to turn the camera, the real mouse motion is recorded through Raw Input and replayed as relative `moverel` motion, with clicks where the cursor is. Cursor jumps made by the game itself (for example when a chest or menu closes) are never played back as a sweep, and absolute moves are skipped while a game holds the cursor. Single `key` presses are held for 30 ms so games register them.
 
 ### Share and add macros
 
@@ -209,7 +209,7 @@ Bench Auto Clicker — автономный многорежимный авто�
 
 ### Точность записи
 
-Ввод перехватывается в отдельном потоке с системным временем каждого события, поэтому занятое окно больше не растягивает и не обрезает зажатия. Клавиша, зажатая на 150 мс и дольше, записывается как `hold K <время>`, кнопка мыши от 250 мс — как `mdown`/`wait`/`mup`, а отпускания сохраняют точное время даже с короткими паузами. Записанная траектория мыши упрощается до значимых точек. Одиночное нажатие `key` удерживается 30 мс, чтобы его замечали игры.
+Ввод перехватывается в отдельном потоке с системным временем каждого события, поэтому занятое окно больше не растягивает и не обрезает зажатия. Клавиша, зажатая на 150 мс и дольше, записывается как `hold K <время>`, кнопка мыши от 250 мс — как `mdown`/`wait`/`mup`, а отпускания сохраняют точное время даже с короткими паузами. Записанная траектория мыши сохраняет форму и скорость (упрощается до значимых точек) и воспроизводится плавно в записанном темпе. В играх, где курсор зафиксирован и мышь вращает камеру, записывается реальное движение мыши (Raw Input) и воспроизводится как относительное `moverel`, а клики — там, где курсор. Скачки курсора, которые делает сама игра (например, при закрытии сундука или меню), не превращаются в движение, а абсолютные перемещения пропускаются, пока игра держит курсор. Одиночное нажатие `key` удерживается 30 мс, чтобы его замечали игры.
 
 ### Поделиться и добавить макрос
 
