@@ -29,6 +29,12 @@ internal static class MacroChecks
         ("Recorder output always parses", RecorderOutputParses),
         ("Recorder keeps short holds and long mouse presses exact", RecorderExactHolds),
         ("Recorder turns a mouse path into a few timed moves", RecorderMousePath),
+        ("Recorder keeps the speed of a mouse path and never pauses inside it", RecorderPathSpeed),
+        ("Recorder turns game camera motion into relative moves", RecorderLockedCursor),
+        ("Recorder never sweeps the cursor when a game moves it (closing a chest)", RecorderGameJump),
+        ("Absolute moves are skipped while a game holds the cursor", () => LockedAbsolutePlayback().GetAwaiter().GetResult()),
+        ("Recorded paths play back smoothly at their recorded speed", () => PathPlayback().GetAwaiter().GetResult()),
+        ("Relative moves with a locked cursor are sent as raw motion", () => LockedPlayback().GetAwaiter().GetResult()),
         ("Steps describe commands in words", () => English(StepsDescribe)),
         ("Steps move, copy and delete whole blocks", StepsStructure),
         ("Selections, clipboard fragments and embedded macros keep blocks whole", () => English(StepsRanges)),
@@ -298,7 +304,8 @@ internal static class MacroChecks
         Expect(script, "key Ctrl+C", "wait 20", "key Ctrl+V", "wait 910", "hold W 1.6s", "wait 100", "key Alt");
 
         var compact = MacroRecordingCompiler.Compile(events, new RecordingOptions(KeepTiming: false));
-        Expect(compact, "key Ctrl+C", "wait 50", "key Ctrl+V", "wait 50", "hold W 1.6s", "wait 50", "key Alt");
+        // Compact pauses shorten long gaps to 50 ms but never lengthen a shorter real one.
+        Expect(compact, "key Ctrl+C", "wait 20", "key Ctrl+V", "wait 50", "hold W 1.6s", "wait 50", "key Alt");
     }
 
     private static void RecorderMouse()
@@ -359,6 +366,136 @@ internal static class MacroChecks
         var script = MacroRecordingCompiler.Compile(events, new RecordingOptions(IncludeMoves: true));
         Expect(script, "move 0 0", "move 100 0 100", "wait 1010", "move 100 20", "move 100 100 40");
         Assert(MacroParser.Parse(script).Success, script);
+    }
+
+    private static RecordedEvent Raw(long time, int dx, int dy) => new(time, RecordedKind.RawMove, Position: new Point(dx, dy));
+
+    private static void RecorderPathSpeed()
+    {
+        // Slow for 500 ms (50 px), then fast (200 px in 100 ms) along one straight line.
+        var events = new List<RecordedEvent>();
+        for (var step = 0; step <= 50; step++) events.Add(Move(step * 10, step, 0));
+        for (var step = 1; step <= 10; step++) events.Add(Move(500 + step * 10, 50 + step * 20, 0));
+        var script = MacroRecordingCompiler.Compile(events, new RecordingOptions(IncludeMoves: true));
+        Assert(script.Contains("move 50 0 500", StringComparison.Ordinal) && script.Contains("move 250 0 100", StringComparison.Ordinal),
+            "The change of speed must survive simplification:\n" + script);
+        var compact = MacroRecordingCompiler.Compile(events, new RecordingOptions(IncludeMoves: true, KeepTiming: false));
+        Assert(!compact.Contains("wait", StringComparison.Ordinal), "No pause may interrupt a continuous path in compact mode:\n" + compact);
+    }
+
+    private static void RecorderLockedCursor()
+    {
+        // A game keeps the cursor at the centre while the mouse turns the camera 300 counts right and 60 up.
+        var events = new List<RecordedEvent>();
+        for (var step = 1; step <= 30; step++)
+        {
+            events.Add(Raw(step * 5, 10, -2));
+            events.Add(Move(step * 5, 960 + step % 2, 540));
+        }
+        events.Add(new RecordedEvent(200, RecordedKind.ButtonDown, Button: MacroButton.Left, Position: new Point(960, 540)));
+        events.Add(new RecordedEvent(230, RecordedKind.ButtonUp, Button: MacroButton.Left, Position: new Point(960, 540)));
+        var script = MacroRecordingCompiler.Compile(events, new RecordingOptions(IncludeMoves: true));
+        var lines = script.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        var relative = lines.Where(line => line.StartsWith("moverel ", StringComparison.Ordinal)).Select(line => line.Split(' ')).ToArray();
+        Assert(relative.Length > 0 && relative.Sum(parts => int.Parse(parts[1], CultureInfo.InvariantCulture)) == 300 &&
+               relative.Sum(parts => int.Parse(parts[2], CultureInfo.InvariantCulture)) == -60, "Raw motion must be kept exactly:\n" + script);
+        Assert(!lines.Any(line => line.StartsWith("move ", StringComparison.Ordinal)) && lines.Contains("click"),
+            "With a locked cursor there are no absolute moves and the click has no position:\n" + script);
+        Assert(MacroParser.Parse(script).Success, script);
+
+        // On the desktop the cursor follows the mouse: the raw motion is ignored.
+        var desktop = new List<RecordedEvent>();
+        for (var step = 1; step <= 30; step++)
+        {
+            desktop.Add(Raw(step * 5, 10, 0));
+            desktop.Add(Move(step * 5, step * 15, 100));
+        }
+        var absolute = MacroRecordingCompiler.Compile(desktop, new RecordingOptions(IncludeMoves: true));
+        Assert(!absolute.Contains("moverel", StringComparison.Ordinal) && absolute.Contains("move 450 100", StringComparison.Ordinal), absolute);
+    }
+
+    private static void RecorderGameJump()
+    {
+        var events = new List<RecordedEvent>();
+        // In the chest: the cursor follows the mouse from (500, 500) to (700, 500).
+        for (var step = 0; step <= 20; step++)
+        {
+            if (step > 0) events.Add(Raw(step * 10, 10, 0));
+            events.Add(Move(step * 10, 500 + step * 10, 500));
+        }
+        // The chest closes: the game hides the cursor and puts it in the centre, then the mouse turns the camera.
+        for (var step = 1; step <= 20; step++)
+        {
+            events.Add(Raw(200 + step * 10, -5, 3) with { Locked = true });
+            events.Add(Move(200 + step * 10, 1920 + step % 2, 1080) with { Locked = true });
+        }
+        events.Add(new RecordedEvent(420, RecordedKind.ButtonDown, Button: MacroButton.Left, Position: new Point(1920, 1080), Locked: true));
+        events.Add(new RecordedEvent(450, RecordedKind.ButtonUp, Button: MacroButton.Left, Position: new Point(1920, 1080), Locked: true));
+        var script = MacroRecordingCompiler.Compile(events, new RecordingOptions(IncludeMoves: true));
+        var lines = script.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert(lines.Contains("move 500 500") && lines.Contains("move 700 500 200"), "The chest part keeps its cursor path:\n" + script);
+        Assert(!lines.Any(line => line.StartsWith("move 1920", StringComparison.Ordinal) || line.StartsWith("move 1921", StringComparison.Ordinal)),
+            "The game's own jump to the centre must not be played:\n" + script);
+        var relative = lines.Where(line => line.StartsWith("moverel ", StringComparison.Ordinal)).Select(line => line.Split(' ')).ToArray();
+        Assert(relative.Sum(parts => int.Parse(parts[1], CultureInfo.InvariantCulture)) == -100 &&
+               relative.Sum(parts => int.Parse(parts[2], CultureInfo.InvariantCulture)) == 60 && lines.Contains("click"),
+            "The camera part is the mouse's own motion, the click has no position:\n" + script);
+
+        // The game moves a visible cursor itself (no lock): the new spot is set at once, never swept to.
+        var menu = new List<RecordedEvent>();
+        for (var step = 0; step <= 10; step++)
+        {
+            if (step > 0) menu.Add(Raw(step * 10, 2, 0));
+            menu.Add(Move(step * 10, 100 + step * 2, 100));
+        }
+        menu.Add(Move(105, 1500, 900));
+        for (var step = 1; step <= 10; step++)
+        {
+            menu.Add(Raw(105 + step * 10, 2, 0));
+            menu.Add(Move(105 + step * 10, 1500 + step * 2, 900));
+        }
+        var jump = MacroRecordingCompiler.Compile(menu, new RecordingOptions(IncludeMoves: true));
+        var jumpLines = jump.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert(jumpLines.Contains("move 1500 900") && !jumpLines.Any(line => line.StartsWith("move 1500 900 ", StringComparison.Ordinal)) &&
+               jumpLines.Contains("move 1520 900 100"), "A jump made by the app is set instantly:\n" + jump);
+        Assert(MacroParser.Parse(script).Success && MacroParser.Parse(jump).Success, script + jump);
+    }
+
+    private static async Task LockedAbsolutePlayback()
+    {
+        var input = new FakeInput { Locked = true };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await Run("move 100 100\nmove 300 100 150\nmoverel 20 0 50", input);
+        watch.Stop();
+        Assert(!input.Log.Any(entry => entry.StartsWith("move ", StringComparison.Ordinal)) &&
+               input.Log.Where(entry => entry.StartsWith("by ", StringComparison.Ordinal)).Sum(entry => int.Parse(entry[3..].Split(',')[0], CultureInfo.InvariantCulture)) == 20,
+            string.Join(" | ", input.Log));
+        Assert(watch.ElapsedMilliseconds >= 190, $"Skipped moves must still take their time: {watch.ElapsedMilliseconds} ms.");
+    }
+
+    private static async Task PathPlayback()
+    {
+        var input = new FakeInput();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        // A recorded path: many short pieces, several shorter than a default timer tick.
+        var script = "move 0 0\n" + string.Join("\n", Enumerable.Range(1, 40).Select(step => $"move {step * 10} 0 10"));
+        await Run(script, input);
+        watch.Stop();
+        var xs = input.Log.Where(entry => entry.StartsWith("move ", StringComparison.Ordinal))
+            .Select(entry => int.Parse(entry[5..entry.IndexOf(',')], CultureInfo.InvariantCulture)).ToArray();
+        Assert(xs[^1] == 400 && xs.Zip(xs.Skip(1)).All(pair => pair.Second >= pair.First), "The path must only move forward: " + string.Join(",", xs));
+        Assert(watch.ElapsedMilliseconds is >= 380 and < 700, $"400 ms of path took {watch.ElapsedMilliseconds} ms.");
+        Assert(xs.Length >= 30, $"The path must be played in many small steps, not jumps: {xs.Length}.");
+    }
+
+    private static async Task LockedPlayback()
+    {
+        var input = new FakeInput { Locked = true };
+        await Run("moverel 100 -40 100\nmoverel 50 0 50", input);
+        var by = input.Log.Where(entry => entry.StartsWith("by ", StringComparison.Ordinal))
+            .Select(entry => entry[3..].Split(',').Select(value => int.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+        Assert(by.Length > 2 && by.Sum(item => item[0]) == 150 && by.Sum(item => item[1]) == -40 &&
+               !input.Log.Any(entry => entry.StartsWith("move ", StringComparison.Ordinal)), string.Join(" | ", input.Log));
     }
 
     private static void English(Action check)
@@ -720,6 +857,12 @@ internal static class MacroChecks
             _cursor = point;
             Add($"move {point.X},{point.Y}");
         }
+
+        public bool Locked { get; set; }
+
+        public bool IsPointerLocked() => Locked;
+
+        public void MoveBy(int dx, int dy) => Add($"by {dx},{dy}");
 
         public Point GetCursor() => _cursor;
 

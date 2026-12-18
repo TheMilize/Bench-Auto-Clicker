@@ -44,6 +44,33 @@ internal static class MacroEditorChecks
                 report.Add("PASS " + name);
             }
 
+            // Playback lands on the exact pixel everywhere on the desktop (all monitors).
+            var original = Cursor.Position;
+            try
+            {
+                var input = new NativeMacroInput();
+                var desktop = SystemInformation.VirtualScreen;
+                var misses = new List<string>();
+                foreach (var point in new[]
+                         {
+                             new Point(desktop.Left, desktop.Top), new Point(desktop.Right - 1, desktop.Bottom - 1),
+                             new Point(desktop.Left + desktop.Width / 2, desktop.Top + desktop.Height / 2),
+                             new Point(desktop.Left + 1, desktop.Top + 3), new Point(desktop.Left + 333, desktop.Top + 517),
+                             new Point(desktop.Right - 2, desktop.Top + 1)
+                         })
+                {
+                    if (!Screen.AllScreens.Any(screen => screen.Bounds.Contains(point))) continue;
+                    input.MoveTo(point);
+                    await Task.Delay(30);
+                    if (input.GetCursor() != point) misses.Add($"{point} → {input.GetCursor()}");
+                }
+                Check(misses.Count == 0, "Playback moves the cursor to the exact pixel " + string.Join("; ", misses));
+            }
+            finally
+            {
+                Cursor.Position = original;
+            }
+
             var status = (Label)Field("_status");
             var text = (TextBox)Field("_editor");
             var list = (ListBox)Field("_list");

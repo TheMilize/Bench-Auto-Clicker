@@ -30,7 +30,7 @@ internal static class MaintenanceChecks
         using var noExe = JsonDocument.Parse("""{"tag_name":"v9.0.0","assets":[{"name":"a.zip","browser_download_url":"x","size":1}]}""");
         Check(AppUpdater.ParseRelease(draft.RootElement) is null && AppUpdater.ParseRelease(noExe.RootElement) is null,
             "Drafts and releases without an executable are not offered");
-        Check(AppUpdater.CurrentVersion == new Version(2, 5, 0), $"Current version is {AppUpdater.CurrentVersion}");
+        Check(AppUpdater.CurrentVersion == new Version(2, 5, 1), $"Current version is {AppUpdater.CurrentVersion}");
 
         using var preferences = new PreferencesForm(new AppPreferences("system", false, false));
         preferences.Show();
