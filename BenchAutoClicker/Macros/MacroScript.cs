@@ -95,7 +95,8 @@ public sealed class MacroProgram
                 MacroHold hold => hold.Duration.Average,
                 MacroMove move => move.DurationMilliseconds,
                 MacroType type => type.Text.Length * (double)type.CharacterDelayMilliseconds,
-                MacroKeyPress press => (press.Times - 1) * (double)MacroPlayer.RepeatGapMilliseconds,
+                MacroKeyPress press => press.Times * (double)MacroPlayer.KeyTapMilliseconds +
+                                       (press.Times - 1) * (double)MacroPlayer.RepeatGapMilliseconds,
                 MacroClick click => (click.Times - 1) * (double)MacroPlayer.RepeatGapMilliseconds,
                 MacroRepeat { Count: { } count } repeat => Estimate(repeat.Body) * count,
                 MacroRepeat => null,
