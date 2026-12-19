@@ -60,12 +60,13 @@ internal sealed partial class MainForm
         RegisterGesture(HotKeyCapture, new HotkeyGesture(0, Keys.F7));
         foreach (var (id, gesture) in UserHotkeys(_hotkeys)) RegisterGesture(id, gesture);
         RefreshMacroHotkeys();
-        foreach (var (id, gesture, _) in _macroHotkeys) RegisterGesture(id, gesture);
+        RegisterMacroHotkeys(windowActive: ActiveForm == this);
         UpdateRegistrationState();
     }
 
     private void UnregisterAllHotkeys()
     {
+        StopMouseButtons();
         foreach (var id in _registeredHotkeys.Keys.ToArray()) UnregisterGesture(id);
         _localKeysDown.Clear();
         UpdateRegistrationState();
@@ -204,7 +205,7 @@ internal sealed partial class MainForm
     private void HandleLocalHotkey(KeyEventArgs e)
     {
         if (_closing || _hotkeysSuspended || _preferencesOpen) return;
-        var candidates = UserHotkeys(_hotkeys).Concat(_macroHotkeys.Select(item => (item.Id, item.Gesture))).Concat(new[]
+        var candidates = UserHotkeys(_hotkeys).Concat(_macroHotkeys.Where(item => !item.Gesture.IsPlain).Select(item => (item.Id, item.Gesture))).Concat(new[]
         {
             (HotKeyCapture, new HotkeyGesture(0, Keys.F7)),
             (HotKeyEmergency, new HotkeyGesture(HotkeyGesture.Control | HotkeyGesture.Shift, Keys.F6))

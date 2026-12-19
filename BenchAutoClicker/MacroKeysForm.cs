@@ -18,7 +18,7 @@ internal sealed class MacroKeysForm : BufferedForm
         Text = AppStrings.T("Клавиши макросов", "Macro shortcuts");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(600, 206 + RowHeight * Math.Clamp(macros.Count, 2, 8));
+        ClientSize = new Size(600, 258 + RowHeight * Math.Clamp(macros.Count, 2, 8));
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -32,15 +32,15 @@ internal sealed class MacroKeysForm : BufferedForm
         var layout = Grid(1, 5);
         layout.Padding = new Padding(16, 12, 16, 12);
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 56F, 24F }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        foreach (var height in new[] { 108F, 24F }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         Controls.Add(layout);
 
         layout.Controls.Add(Caption(AppStrings.T(
-            "Клавиша запускает свой макрос сразу, в любом окне. Повторное нажатие останавливает его, клавиша другого макроса переключает на него.",
-            "A key starts its macro at once, in any window. Pressing it again stops the macro; another macro's key switches to that one."),
+            "Клавиша запускает свой макрос сразу, в любом окне. Повторное нажатие останавливает его, клавиша другого макроса переключает на него. Подходит клавиша, сочетание или боковая кнопка мыши (нажмите её над полем); буква или цифра не будет печататься в других окнах, пока программа открыта.",
+            "A key starts its macro at once, in any window. Pressing it again stops the macro; another macro's key switches to that one. Use a key, a combination or a side mouse button (press it over the field); a letter or digit will not type in other windows while the app is open."),
             Theme.Muted), 0, 0);
 
         var header = Row();
@@ -61,7 +61,7 @@ internal sealed class MacroKeysForm : BufferedForm
                 string.Equals(item.Macro, macro, StringComparison.OrdinalIgnoreCase));
             var key = new HotkeyBox
             {
-                Value = binding?.Hotkey ?? string.Empty, Placeholder = AppStrings.T("Не задана", "Not set"),
+                AllowPlainKeys = true, Value = binding?.Hotkey ?? string.Empty, Placeholder = AppStrings.T("Не задана", "Not set"),
                 Dock = DockStyle.Fill, Margin = new Padding(0, 4, 8, 4),
                 AccessibleName = AppStrings.T($"Клавиша макроса «{macro}»", $"Shortcut for “{macro}”")
             };

@@ -57,6 +57,63 @@ internal static class HotkeyChecks
                 Check(Call("CheckHotkeyAvailability", (HotkeySettings)Field("_hotkeys") with { Speed = firstKey }) is string,
                     "App shortcuts cannot take a macro's key");
 
+                Check(HotkeyGesture.TryParse("G", out var plain, true) && plain.IsPlain && plain.ToString() == "G" &&
+                    !HotkeyGesture.TryParse("G", out _) && Call("CheckMacroBindings",
+                        (IReadOnlyList<MacroBinding>)[new MacroBinding("Key one", "NumPad5"), new MacroBinding("Key two", "Oemtilde")]) is null,
+                    "A single ordinary key works for macros but not for the app's own shortcuts");
+                using (var box = new HotkeyBox { AllowPlainKeys = true })
+                {
+                    box.BeginCapture();
+                    typeof(HotkeyBox).GetMethod("CaptureGesture", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(box, [Keys.G]);
+                    Check(box.Value == "G" && !box.IsCapturing, "A macro shortcut field accepts one letter");
+                }
+                using (var box = new HotkeyBox { AllowPlainKeys = true })
+                using (var appBox = new HotkeyBox { Value = "F6" })
+                {
+                    var press = typeof(HotkeyBox).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                    foreach (var target in new[] { box, appBox })
+                    {
+                        target.BeginCapture();
+                        press.Invoke(target, [new MouseEventArgs(MouseButtons.XButton1, 1, 1, 1, 0)]);
+                    }
+                    Check(box.Value == "Mouse4" && !box.IsCapturing && appBox.Value == "F6" &&
+                        HotkeyGesture.TryParse("Mouse5", out var side, true) && side.Key == Keys.XButton2 && side.ToString() == "Mouse5" &&
+                        !HotkeyGesture.TryParse("Ctrl+Mouse5", out _, true),
+                        "Macro shortcut fields accept side mouse buttons");
+                }
+                Check(UserMouse.PressedButton(0x40) == 5 && UserMouse.PressedButton(0x100) == 6 &&
+                    UserMouse.PressedButton(0x10) == 4 && UserMouse.PressedButton(0x80 | 0x200 | 0x1) == 0,
+                    "Side button presses are told apart from releases and the main buttons");
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [new MacroBinding("Key two", "Mouse4")];
+                Call("ResumeHotkeys");
+                Check(FieldOrNull("_mouseButtons") is not null, "Side buttons are watched while one is assigned");
+                Call("MouseButtonPressed", 6);
+                await Task.Delay(100);
+                Check(!engine.IsRunning, "An unassigned side button does nothing");
+                Call("MouseButtonPressed", 5);
+                await WaitForAsync(() => engine.IsRunning);
+                Call("MouseButtonPressed", 5);
+                await WaitForAsync(() => !engine.IsRunning);
+                Check(true, "A side mouse button starts and stops its macro");
+                Call("SuspendHotkeys");
+                Check(FieldOrNull("_mouseButtons") is null, "Side buttons are released while a dialog is open");
+                Call("ResumeHotkeys");
+                library.Save("Key presser", "key G");
+                Check(Reject(new("Key presser", "F9"), new("Key two", "G")), "A key pressed by a bound macro is rejected in the window");
+                library.Delete("Key presser");
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [new MacroBinding("Key one", "Scroll"), new MacroBinding("Key one", "Oemtilde"), new MacroBinding("Key two", secondKey)];
+                Call("ResumeHotkeys");
+                var registered = (System.Collections.IDictionary)Field("_registeredHotkeys");
+                Call("RegisterMacroHotkeys", false);
+                Check(registered.Contains(200), "A single-key shortcut is global while another window is active");
+                Call("RegisterMacroHotkeys", true);
+                Check(!registered.Contains(200) && registered.Contains(201), "The same key stays typable in the app's own window");
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [new MacroBinding("Key one", firstKey), new MacroBinding("Key two", secondKey, 0)];
+                Call("ResumeHotkeys");
+
                 library.Rename("Key one", "Key renamed");
                 library.Delete("Key two");
                 Check(preferences.MacroBindings.Any(item => item.Macro == "Key renamed" && item.Hotkey == firstKey) &&
