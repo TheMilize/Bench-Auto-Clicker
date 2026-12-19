@@ -16,6 +16,9 @@ internal sealed class MacroLibrary
 
     public string Directory { get; }
 
+    /// <summary>Raised with the old name and the new one, or null when the macro was deleted.</summary>
+    public event Action<string, string?>? NameChanged;
+
     public IReadOnlyList<string> List()
     {
         try
@@ -77,7 +80,9 @@ internal sealed class MacroLibrary
 
     public void Delete(string name)
     {
-        if (Exists(name)) File.Delete(PathOf(name));
+        if (!Exists(name)) return;
+        File.Delete(PathOf(name));
+        NameChanged?.Invoke(name, null);
     }
 
     public void Rename(string oldName, string newName)
@@ -88,6 +93,7 @@ internal sealed class MacroLibrary
         if (!string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase) && File.Exists(target))
             throw new InvalidOperationException(MacroText.T($"Макрос «{newName}» уже существует.", $"A macro named “{newName}” already exists."));
         File.Move(PathOf(oldName), target, overwrite: true);
+        NameChanged?.Invoke(oldName, newName);
     }
 
     public string UniqueName(string baseName)

@@ -68,6 +68,10 @@ internal sealed class NativeMacroInput : IMacroInput
 
     public bool IsPointerLocked() => CursorLock.IsLocked();
 
+    public IDisposable? WatchUser() => UserMouse.Watch();
+
+    public int UserTakeovers => UserMouse.Takeovers;
+
     public Point GetCursor() => NativeInterop.GetCursorPosition();
 
     public bool Button(MacroButton button, bool down)

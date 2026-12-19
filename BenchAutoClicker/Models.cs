@@ -57,6 +57,9 @@ internal readonly record struct ClickResult(bool WasSent, bool WasBlocked, Point
         new(false, true, position, 0);
 }
 
+/// <summary>A macro's own global shortcut and the number of runs it starts (0 = until stopped).</summary>
+public sealed record MacroBinding(string Macro, string Hotkey, int Repeat = 1);
+
 public sealed class UserPreferences
 {
     public ClickMode Mode { get; set; } = ClickMode.Speed;
@@ -83,6 +86,7 @@ public sealed class UserPreferences
     public string RandomHotkey { get; set; } = "Ctrl+Shift+2";
     public string BurstHotkey { get; set; } = "Ctrl+Shift+3";
     public string MacroHotkey { get; set; } = "Ctrl+Shift+4";
+    public List<MacroBinding>? MacroBindings { get; set; } = [];
     public string? SelectedMacro { get; set; }
     public int MacroRepeat { get; set; } = 1;
     public int MacroSpeedPercent { get; set; } = 100;
