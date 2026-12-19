@@ -82,6 +82,12 @@ Commands: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`
 
 **∞ Until F6** repeats the selected macro until the start/stop key is pressed again (same as repeats = 0); press it again to return to the previous count. F6 and the emergency stop work during playback. Stopping releases every held key and mouse button. Click and time limits apply to macros too. Key presses aimed at a Bench Auto Clicker window are skipped, and a macro that would press the start/stop or emergency shortcut is rejected before it starts. Macros are stored as `.bmacro` text files in `%LOCALAPPDATA%\BenchAutoClicker\Macros` .
 
+### A key for every macro
+
+**Keys** in Macros mode gives each macro its own global shortcut (F1–F24, or Ctrl / Alt with another key) and its own repeat count (0 = until stopped). The key starts the macro at once in any window, without selecting it or waiting for the start delay. Pressing it again stops the macro, and another macro's key stops the current one and starts its own: one macro plays at a time. Start/stop and the emergency stop work as usual. Speed, pause variation and limits are shared by all macros. Renaming a macro keeps its key. A macro that presses a key assigned to a macro is rejected before it starts.
+
+Recordings often end with small mouse movements and pauses. If only those are left in the last run and you move the mouse, the macro ends at once and leaves the mouse to you. Clicks are held for 20 ms so games register them.
+
 ### Steps view
 
 The editor shows a macro as a list of steps: an icon per command type, a plain description ("Hold W — 1.5 s", "Click right — 10, 20"), block nesting and broken lines in red. **✎ Edit** (double-click, Enter, F2) opens a form with separate fields: press the shortcut itself, take a position from the cursor, choose a mouse button; the result is checked before it is saved. **↑ / ↓** (Alt+↑/↓) move a step or a whole block, **Copy** (Ctrl+D) duplicates it, **Delete** removes it, **+ Step** inserts a command after the selected one. **</> Text** switches to the script text; both views edit the same macro.
@@ -200,6 +206,12 @@ Bench Auto Clicker — автономный многорежимный авто�
 Команды: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`, `mdown`/`mup`, `move`/`moverel` (с необязательной длительностью плавного движения), `wheel`/`hwheel`, `wait` (мс, `s`, `m`, `h` или диапазон `min..max`), `repeat [N] … end`, `while [not] … end`, `if [not] … else … end`, `waitpixel`, `waitwindow`, `waituntil`, `focus`, `call`, `status`, `break`, `stop`. Условия: `pixel X Y #RRGGBB [допуск]` и `window "часть заголовка"`. Кнопка **Справка** в редакторе содержит все команды и названия клавиш, **Вставить** добавляет шаблоны и умеет захватывать позицию курсора и цвет под ним, ошибки показываются с номером строки.
 
 **∞ До F6** повторяет выбранный макрос, пока снова не нажата клавиша запуска/остановки (то же, что «Повторов = 0»); повторное нажатие возвращает прежнее число. F6 и аварийная остановка работают во время воспроизведения. Остановка отпускает все зажатые клавиши и кнопки мыши. Лимиты кликов и времени действуют и для макросов. Нажатия, направленные в окно Bench Auto Clicker, пропускаются, а макрос, который нажимал бы сочетание запуска/остановки или аварийной остановки, отклоняется до старта. Макросы хранятся как текстовые файлы `.bmacro` в `%LOCALAPPDATA%\BenchAutoClicker\Macros`, .
+
+### Своя клавиша для каждого макроса
+
+Кнопка **Клавиши** в режиме «Макросы» назначает каждому макросу своё глобальное сочетание (F1–F24 или Ctrl / Alt с другой клавишей) и своё число повторов (0 — пока не остановите). Клавиша сразу запускает макрос в любом окне: выбирать его и ждать задержку перед стартом не нужно. Повторное нажатие останавливает макрос, а клавиша другого макроса останавливает текущий и запускает свой: одновременно играет один макрос. Запуск/стоп и аварийная остановка работают как обычно. Скорость, разброс пауз и лимиты общие для всех макросов. При переименовании макроса клавиша сохраняется. Макрос, который сам нажимает назначенную макросу клавишу, отклоняется до старта.
+
+Записи часто заканчиваются мелкими движениями мыши и паузами. Если в последнем повторе остались только они и вы двинули мышью, макрос сразу завершается и отдаёт мышь вам. Клик удерживается 20 мс, чтобы его замечали игры.
 
 ### Шаги
 

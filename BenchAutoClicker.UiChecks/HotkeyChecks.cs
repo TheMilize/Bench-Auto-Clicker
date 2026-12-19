@@ -10,6 +10,100 @@ internal static class HotkeyChecks
         CheckModel();
         CheckRecorder();
         await CheckLifecycleAsync();
+        await CheckMacroKeysAsync();
+
+        async Task CheckMacroKeysAsync()
+        {
+            var library = (MacroLibrary)Field("_macroLibrary");
+            var preferences = (UserPreferences)Field("_preferences");
+            var engine = (ClickEngine)Field("_engine");
+            var delay = (NumberBox)Field("_startDelay");
+            var mode = (ClickMode)Field("_selectedMode");
+            var oldDelay = delay.Value;
+            const string firstKey = "Ctrl+Alt+Shift+F18", secondKey = "Ctrl+Alt+Shift+F19";
+            library.Save("Key one", "repeat\nwait 20\nend");
+            library.Save("Key two", "wait 1h");
+            try
+            {
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [new MacroBinding("Key one", firstKey), new MacroBinding("Key two", secondKey, 0),
+                    new MacroBinding("Missing", "Ctrl+Alt+Shift+F20")];
+                Call("ResumeHotkeys");
+                delay.Value = 5;
+                Check(Press(200, firstKey), "A macro shortcut is dispatched");
+                await WaitForAsync(() => engine.IsRunning);
+                Check((string?)FieldOrNull("_sessionMacro") == "Key one" && (ClickMode)Field("_selectedMode") == mode,
+                    "A macro shortcut starts its macro without a start delay or changing the selected mode");
+                Press(201, secondKey);
+                await WaitForAsync(() => engine.IsRunning && (string?)FieldOrNull("_sessionMacro") == "Key two");
+                Check(((ClickConfiguration)Field("_sessionConfiguration")).Macro!.Repeat == 0,
+                    "Another macro's shortcut switches to it and uses its own repeat count");
+                Press(201, secondKey);
+                await WaitForAsync(() => !engine.IsRunning);
+                await Task.Delay(100);
+                Check(!engine.IsRunning, "Pressing the running macro's shortcut again stops it");
+                Press(200, firstKey);
+                await WaitForAsync(() => engine.IsRunning);
+                await (Task)Call("ToggleRunningAsync")!;
+                Check(!engine.IsRunning, "The start/stop key stops a macro started by its own shortcut");
+                Check(!Press(202, "Ctrl+Alt+Shift+F20"), "A shortcut of a missing macro is not registered");
+
+                Check(Reject(new("Key one", firstKey), new("Key two", firstKey)), "Two macros cannot share a shortcut");
+                Check(Reject(new MacroBinding("Key one", ((HotkeySettings)Field("_hotkeys")).Toggle)) &&
+                    Reject(new MacroBinding("Key one", "F8")) && Reject(new MacroBinding("Key one", "F7")),
+                    "Macro shortcuts cannot take the app's own keys");
+                using (var occupied = ReservedShortcut.Create("Ctrl+Alt+Shift+F24"))
+                    Check(Reject(new MacroBinding("Key one", "Ctrl+Alt+Shift+F24")), "An occupied macro shortcut is rejected");
+                Check(Call("CheckHotkeyAvailability", (HotkeySettings)Field("_hotkeys") with { Speed = firstKey }) is string,
+                    "App shortcuts cannot take a macro's key");
+
+                library.Rename("Key one", "Key renamed");
+                library.Delete("Key two");
+                Check(preferences.MacroBindings.Any(item => item.Macro == "Key renamed" && item.Hotkey == firstKey) &&
+                    preferences.MacroBindings.All(item => item.Macro != "Key two"),
+                    "Shortcuts follow a renamed macro and disappear with a deleted one");
+                Check(JsonSerializer.Deserialize<UserPreferences>(JsonSerializer.Serialize(preferences))!
+                    .MacroBindings!.SequenceEqual(preferences.MacroBindings), "Macro shortcuts survive saving");
+
+                foreach (var language in new[] { "en", "ru" })
+                {
+                    AppStrings.SetLanguage(language);
+                    using var dialog = new MacroKeysForm(["Бронь", "A macro with a rather long name to show", "Loop"],
+                        [new("Бронь", "F1"), new("Loop", "Ctrl+Alt+2", 0)],
+                        list => (string?)Call("CheckMacroBindings", list));
+                    Theme.ApplyTo(dialog);
+                    dialog.Show();
+                    Application.DoEvents();
+                    var boxes = Descendants(dialog).OfType<HotkeyBox>().ToArray();
+                    Check(boxes.Length == 3 && boxes.All(box => !box.IsCapturing), $"The shortcut window opens idle in {language}");
+                    using var bitmap = new Bitmap(dialog.Width, dialog.Height);
+                    dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+                    bitmap.Save(Path.Combine(folder, $"macro-keys-{language}.png"));
+                    typeof(MacroKeysForm).GetMethod("Apply", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
+                    Check(dialog.DialogResult == DialogResult.OK && dialog.Result.Count == 2 && dialog.Result.Any(item => item.Repeat == 0),
+                        $"The shortcut window returns only macros with a key in {language}");
+                }
+            }
+            finally
+            {
+                await (Task)Call("EmergencyStopAsync")!;
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [];
+                Call("ResumeHotkeys");
+                delay.Value = oldDelay;
+                foreach (var name in new[] { "Key one", "Key two", "Key renamed" }) library.Delete(name);
+                main.SetLanguage(preferences.Language);
+            }
+
+            bool Press(int id, string shortcut)
+            {
+                HotkeyGesture.TryParse(shortcut, out var gesture);
+                return (bool)Call("DispatchHotkey", id, new IntPtr(((int)gesture.Key << 16) | (int)gesture.Modifiers))!;
+            }
+            bool Reject(params MacroBinding[] bindings) => Call("CheckMacroBindings", (IReadOnlyList<MacroBinding>)bindings) is string;
+            static IEnumerable<Control> Descendants(Control root) =>
+                root.Controls.Cast<Control>().SelectMany(child => Descendants(child).Prepend(child));
+        }
 
         void CheckModel()
         {

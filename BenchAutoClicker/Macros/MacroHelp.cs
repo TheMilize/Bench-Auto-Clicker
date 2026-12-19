@@ -74,6 +74,11 @@ internal static class MacroHelp
           Выберите режим «Макросы», макрос, число повторов (0 — бесконечно),
           скорость (200% — вдвое быстрее) и разброс пауз (имитация человека).
           F6 — запуск/стоп, Ctrl+Shift+F6 — аварийная остановка.
+          Кнопка «Клавиши» — своя клавиша и число повторов для каждого макроса:
+          запускает его в любом окне, повторное нажатие останавливает,
+          клавиша другого макроса переключает на него.
+          Если до конца остались только движения мыши и паузы, а вы двинули
+          мышью, макрос сразу завершается.
           Лимиты кликов и времени из «Настроек сессии» тоже действуют.
           При остановке все зажатые клавиши и кнопки отпускаются.
           Ввод в окна Bench Auto Clicker блокируется.
@@ -167,6 +172,11 @@ internal static class MacroHelp
           Choose Macro mode, a macro, repetitions (0 = endless), speed
           (200% = twice as fast) and wait variation (human-like timing).
           F6 starts/stops, Ctrl+Shift+F6 is the emergency stop.
+          The Keys button gives each macro its own shortcut and repeat count:
+          it starts the macro in any window, pressing it again stops it,
+          another macro's key switches to that macro.
+          If only mouse moves and pauses are left and you move the mouse,
+          the macro ends at once.
           Click and time limits from Session settings also apply.
           Stopping releases every held key and button.
           Input aimed at Bench Auto Clicker windows is blocked.

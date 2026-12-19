@@ -12,14 +12,14 @@
     <ApplicationIcon>Assets\BenchAutoClicker.ico</ApplicationIcon>
     <AssemblyName>BenchAutoClicker</AssemblyName>
     <RootNamespace>BenchAutoClicker</RootNamespace>
-    <Version>2.5.1</Version>
-    <AssemblyVersion>2.5.1.0</AssemblyVersion>
-    <FileVersion>2.5.1.0</FileVersion>
-    <InformationalVersion>2.5.1-mouse</InformationalVersion>
+    <Version>2.6.0</Version>
+    <AssemblyVersion>2.6.0.0</AssemblyVersion>
+    <FileVersion>2.6.0.0</FileVersion>
+    <InformationalVersion>2.6.0-macro-keys</InformationalVersion>
     <Authors>Bench Auto Clicker</Authors>
     <Copyright>Copyright © 2026 Bench Auto Clicker contributors</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <Product>Bench Auto Clicker 2.5.1</Product>
+    <Product>Bench Auto Clicker 2.6.0</Product>
     <Description>Безопасный многорежимный автокликер и макросы для Windows</Description>
   </PropertyGroup>
 

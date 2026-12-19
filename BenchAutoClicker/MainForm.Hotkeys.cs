@@ -59,6 +59,8 @@ internal sealed partial class MainForm
             ? actual.ToString() : "Ctrl+Shift+F6";
         RegisterGesture(HotKeyCapture, new HotkeyGesture(0, Keys.F7));
         foreach (var (id, gesture) in UserHotkeys(_hotkeys)) RegisterGesture(id, gesture);
+        RefreshMacroHotkeys();
+        foreach (var (id, gesture, _) in _macroHotkeys) RegisterGesture(id, gesture);
         UpdateRegistrationState();
     }
 
@@ -89,6 +91,12 @@ internal sealed partial class MainForm
     {
         if (!settings.TryValidate(out var normalized, out var error)) return error;
         if (normalized == _hotkeys) return null;
+        foreach (var (_, gesture) in UserHotkeys(normalized))
+        {
+            if (_macroHotkeys.FirstOrDefault(item => item.Gesture == gesture).Binding is { } binding)
+                return AppStrings.T($"{gesture} уже запускает макрос «{binding.Macro}».",
+                    $"{gesture} already starts the macro “{binding.Macro}”.");
+        }
         var probes = new List<int>();
         try
         {
@@ -186,14 +194,17 @@ internal sealed partial class MainForm
             case HotKeyRandom: return TrySelectMode(ClickMode.RandomInterval);
             case HotKeyBurst: return TrySelectMode(ClickMode.Burst);
             case HotKeyMacro: return TrySelectMode(ClickMode.Macro);
-            default: return false;
+            default:
+                if (_macroHotkeys.FirstOrDefault(item => item.Id == id) is not { Binding: { } binding } item) return false;
+                _ = RunBoundMacroAsync(binding, item.Gesture);
+                return true;
         }
     }
 
     private void HandleLocalHotkey(KeyEventArgs e)
     {
         if (_closing || _hotkeysSuspended || _preferencesOpen) return;
-        var candidates = UserHotkeys(_hotkeys).Concat(new[]
+        var candidates = UserHotkeys(_hotkeys).Concat(_macroHotkeys.Select(item => (item.Id, item.Gesture))).Concat(new[]
         {
             (HotKeyCapture, new HotkeyGesture(0, Keys.F7)),
             (HotKeyEmergency, new HotkeyGesture(HotkeyGesture.Control | HotkeyGesture.Shift, Keys.F6))

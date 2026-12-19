@@ -97,7 +97,8 @@ public sealed class MacroProgram
                 MacroType type => type.Text.Length * (double)type.CharacterDelayMilliseconds,
                 MacroKeyPress press => press.Times * (double)MacroPlayer.KeyTapMilliseconds +
                                        (press.Times - 1) * (double)MacroPlayer.RepeatGapMilliseconds,
-                MacroClick click => (click.Times - 1) * (double)MacroPlayer.RepeatGapMilliseconds,
+                MacroClick click => click.Times * (double)MacroPlayer.ClickHoldMilliseconds * (click.Double ? 3 : 1) +
+                                    (click.Times - 1) * (double)MacroPlayer.RepeatGapMilliseconds,
                 MacroRepeat { Count: { } count } repeat => Estimate(repeat.Body) * count,
                 MacroRepeat => null,
                 MacroWhile => null,

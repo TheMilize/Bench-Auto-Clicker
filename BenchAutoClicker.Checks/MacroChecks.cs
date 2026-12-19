@@ -34,6 +34,8 @@ internal static class MacroChecks
         ("Recorder never sweeps the cursor when a game moves it (closing a chest)", RecorderGameJump),
         ("Absolute moves are skipped while a game holds the cursor", () => LockedAbsolutePlayback().GetAwaiter().GetResult()),
         ("Recorded paths play back smoothly at their recorded speed", () => PathPlayback().GetAwaiter().GetResult()),
+        ("Macro hands the mouse back during its closing moves", () => TailHandsMouseBack().GetAwaiter().GetResult()),
+        ("Macro clicks are held long enough for games", () => ClickIsHeld().GetAwaiter().GetResult()),
         ("Relative moves with a locked cursor are sent as raw motion", () => LockedPlayback().GetAwaiter().GetResult()),
         ("Steps describe commands in words", () => English(StepsDescribe)),
         ("Steps move, copy and delete whole blocks", StepsStructure),
@@ -473,6 +475,33 @@ internal static class MacroChecks
         Assert(watch.ElapsedMilliseconds >= 190, $"Skipped moves must still take their time: {watch.ElapsedMilliseconds} ms.");
     }
 
+    private static async Task TailHandsMouseBack()
+    {
+        // Three seconds of drifting moves after the last key; the person grabs the mouse 150 ms into them.
+        var tail = string.Join("\n", Enumerable.Range(1, 10).Select(step => $"moverel {step} 1 300"));
+        var input = new FakeInput();
+        input.OnLog = entry => { if (entry == "up 41") _ = Task.Delay(150).ContinueWith(_ => input.UserTakeovers++); };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var reason = await Run("key A\n" + tail, input);
+        Assert(reason == SessionEndReason.MacroCompleted && watch.ElapsedMilliseconds < 900, $"{reason} after {watch.ElapsedMilliseconds} ms.");
+
+        // Before the last action the person's mouse does not interrupt anything.
+        var busy = new FakeInput();
+        busy.OnLog = entry => { if (entry == "up 41") busy.UserTakeovers++; };
+        await Run("key A\nmove 50 50 100\nkey B", busy);
+        Assert(busy.Log.Contains("down 42"), "A macro with actions left must continue: " + string.Join(" | ", busy.Log));
+    }
+
+    private static async Task ClickIsHeld()
+    {
+        var input = new FakeInput();
+        var times = new Dictionary<string, long>();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        input.OnLog = entry => times.TryAdd(entry, watch.ElapsedMilliseconds);
+        await Run("click 10 20", input);
+        Assert(times["bup Left"] - times["bdown Left"] >= 15, $"Held {times["bup Left"] - times["bdown Left"]} ms.");
+    }
+
     private static async Task PathPlayback()
     {
         var input = new FakeInput();
@@ -861,6 +890,8 @@ internal static class MacroChecks
         public bool Locked { get; set; }
 
         public bool IsPointerLocked() => Locked;
+
+        public int UserTakeovers { get; set; }
 
         public void MoveBy(int dx, int dy) => Add($"by {dx},{dy}");
 
