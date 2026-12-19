@@ -18,7 +18,7 @@ internal sealed class HotkeyBox : Control
         get => _value;
         set
         {
-            var next = HotkeyGesture.TryParse(value, out var gesture) ? gesture.ToString() : value ?? string.Empty;
+            var next = HotkeyGesture.TryParse(value, out var gesture, AllowPlainKeys) ? gesture.ToString() : value ?? string.Empty;
             if (_value == next) return;
             _value = next;
             _captureError = string.Empty;
@@ -29,6 +29,9 @@ internal sealed class HotkeyBox : Control
 
     /// <summary>Shown muted while no shortcut is set.</summary>
     public string Placeholder { get; set; } = string.Empty;
+
+    /// <summary>Accept a single ordinary key such as G or 5.</summary>
+    public bool AllowPlainKeys { get; set; }
 
     public bool IsCapturing { get; private set; }
     public string CaptureError => _captureError;
@@ -71,6 +74,13 @@ internal sealed class HotkeyBox : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        if (AllowPlainKeys && IsCapturing && e.Button is (MouseButtons.Middle or MouseButtons.XButton1 or MouseButtons.XButton2))
+        {
+            // Modifiers are ignored: a side button works the same with Shift held.
+            CaptureGesture(e.Button == MouseButtons.XButton1 ? Keys.XButton1
+                : e.Button == MouseButtons.XButton2 ? Keys.XButton2 : Keys.MButton);
+            return;
+        }
         if (e.Button != MouseButtons.Left) return;
         Focus();
         BeginCapture();
@@ -149,10 +159,10 @@ internal sealed class HotkeyBox : Control
         var key = keyData & Keys.KeyCode;
         if (key == Keys.Escape) { CancelCapture(); return; }
         if (IsModifier(key)) { SetModifierPreview(keyData); return; }
-        if (!HotkeyGesture.TryFromKeys(keyData, out var gesture, out var error))
+        if (!HotkeyGesture.TryFromKeys(keyData, out var gesture, out var error, AllowPlainKeys))
         {
             _captureError = error;
-            _preview = AppStrings.T("Нужны Ctrl / Alt или F-клавиша", "Use Ctrl / Alt or an F-key");
+            _preview = AllowPlainKeys ? AppStrings.T("Другую клавишу…", "Another key…") : AppStrings.T("Нужны Ctrl / Alt или F-клавиша", "Use Ctrl / Alt or an F-key");
             Invalidate();
             CaptureStateChanged?.Invoke(this, EventArgs.Empty);
             return;

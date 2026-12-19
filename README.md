@@ -84,7 +84,7 @@ Commands: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`
 
 ### A key for every macro
 
-**Keys** in Macros mode gives each macro its own global shortcut (F1–F24, or Ctrl / Alt with another key) and its own repeat count (0 = until stopped). The key starts the macro at once in any window, without selecting it or waiting for the start delay. Pressing it again stops the macro, and another macro's key stops the current one and starts its own: one macro plays at a time. Start/stop and the emergency stop work as usual. Speed, pause variation and limits are shared by all macros. Renaming a macro keeps its key. A macro that presses a key assigned to a macro is rejected before it starts.
+**Keys** in Macros mode gives each macro its own global shortcut (a key, a combination, or the middle / side mouse buttons, pressed over the field; a letter or digit then does not type in other windows while the app is open) and its own repeat count (0 = until stopped). The key starts the macro at once in any window, without selecting it or waiting for the start delay. Pressing it again stops the macro, and another macro's key stops the current one and starts its own: one macro plays at a time. Start/stop and the emergency stop work as usual. Speed, pause variation and limits are shared by all macros. Renaming a macro keeps its key. A mouse button also keeps its usual action, such as Back in a browser. A macro that presses a key assigned to a macro is rejected before it starts.
 
 Recordings often end with small mouse movements and pauses. If only those are left in the last run and you move the mouse, the macro ends at once and leaves the mouse to you. Clicks are held for 20 ms so games register them.
 
@@ -209,7 +209,7 @@ Bench Auto Clicker — автономный многорежимный авто�
 
 ### Своя клавиша для каждого макроса
 
-Кнопка **Клавиши** в режиме «Макросы» назначает каждому макросу своё глобальное сочетание (F1–F24 или Ctrl / Alt с другой клавишей) и своё число повторов (0 — пока не остановите). Клавиша сразу запускает макрос в любом окне: выбирать его и ждать задержку перед стартом не нужно. Повторное нажатие останавливает макрос, а клавиша другого макроса останавливает текущий и запускает свой: одновременно играет один макрос. Запуск/стоп и аварийная остановка работают как обычно. Скорость, разброс пауз и лимиты общие для всех макросов. При переименовании макроса клавиша сохраняется. Макрос, который сам нажимает назначенную макросу клавишу, отклоняется до старта.
+Кнопка **Клавиши** в режиме «Макросы» назначает каждому макросу своё глобальное сочетание (клавиша, сочетание, средняя или боковая кнопка мыши — её нажимают над полем; буква или цифра при этом не печатается в других окнах, пока программа открыта) и своё число повторов (0 — пока не остановите). Клавиша сразу запускает макрос в любом окне: выбирать его и ждать задержку перед стартом не нужно. Повторное нажатие останавливает макрос, а клавиша другого макроса останавливает текущий и запускает свой: одновременно играет один макрос. Запуск/стоп и аварийная остановка работают как обычно. Скорость, разброс пауз и лимиты общие для всех макросов. При переименовании макроса клавиша сохраняется. Кнопка мыши сохраняет и обычное действие, например «Назад» в браузере. Макрос, который сам нажимает назначенную макросу клавишу, отклоняется до старта.
 
 Записи часто заканчиваются мелкими движениями мыши и паузами. Если в последнем повторе остались только они и вы двинули мышью, макрос сразу завершается и отдаёт мышь вам. Клик удерживается 20 мс, чтобы его замечали игры.
 

@@ -188,7 +188,7 @@ internal sealed partial class MainForm
                 "Macro “{0}” is empty. Record actions or add commands in the editor.", name));
             return null;
         }
-        if (FindHotkeyConflict(programs.Values) is { } conflict)
+        if (FindHotkeyConflict(programs.Values, _macroHotkeys.Select(item => item.Gesture)) is { } conflict)
         {
             ShowValidation(AppStrings.Format(
                 "Макрос нажимает {0} — это сочетание управляет Bench Auto Clicker и остановит запуск. Измените макрос или горячие клавиши.",
@@ -205,7 +205,7 @@ internal sealed partial class MainForm
             callName => programs.GetValueOrDefault(callName));
     }
 
-    private string? FindHotkeyConflict(IEnumerable<MacroProgram> programs)
+    private string? FindHotkeyConflict(IEnumerable<MacroProgram> programs, IEnumerable<HotkeyGesture> macroKeys)
     {
         var reserved = new List<HotkeyGesture>
         {
@@ -213,7 +213,7 @@ internal sealed partial class MainForm
             new(HotkeyGesture.Control | HotkeyGesture.Shift, Keys.F12)
         };
         if (HotkeyGesture.TryParse(_hotkeys.Toggle, out var toggle)) reserved.Add(toggle);
-        reserved.AddRange(_macroHotkeys.Select(item => item.Gesture));
+        reserved.AddRange(macroKeys);
         foreach (var program in programs)
         {
             foreach (var keys in CombosOf(program.Nodes))
