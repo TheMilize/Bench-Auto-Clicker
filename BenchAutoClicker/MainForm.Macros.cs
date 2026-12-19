@@ -56,6 +56,9 @@ internal sealed partial class MainForm
             case 2:
                 AddMacrosFromFiles(null);
                 break;
+            case 4:
+                ShowMacroKeys();
+                break;
             default:
                 ToggleMacroLoop();
                 break;
@@ -143,9 +146,9 @@ internal sealed partial class MainForm
         }
     }
 
-    private MacroRunOptions? CreateMacroOptions()
+    private MacroRunOptions? CreateMacroOptions(MacroBinding? binding)
     {
-        var name = SelectedMacroName;
+        var name = binding?.Macro ?? SelectedMacroName;
         if (name is null)
         {
             ShowValidation(AppStrings.T("Создайте макрос: нажмите «Редактор…» или «● Запись».",
@@ -196,7 +199,7 @@ internal sealed partial class MainForm
 
         return new MacroRunOptions(
             program,
-            (int)_macroRepeat.Value,
+            binding is null ? (int)_macroRepeat.Value : Math.Clamp(binding.Repeat, 0, 100000),
             (double)_macroSpeed.Value / 100,
             (double)_macroHumanize.Value / 100,
             callName => programs.GetValueOrDefault(callName));
@@ -210,6 +213,7 @@ internal sealed partial class MainForm
             new(HotkeyGesture.Control | HotkeyGesture.Shift, Keys.F12)
         };
         if (HotkeyGesture.TryParse(_hotkeys.Toggle, out var toggle)) reserved.Add(toggle);
+        reserved.AddRange(_macroHotkeys.Select(item => item.Gesture));
         foreach (var program in programs)
         {
             foreach (var keys in CombosOf(program.Nodes))

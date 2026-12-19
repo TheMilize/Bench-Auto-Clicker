@@ -22,6 +22,12 @@ public interface IMacroInput
     /// <summary>True when an app hid or confined the cursor (typical for a game camera): relative moves are sent as raw motion.</summary>
     bool IsPointerLocked() => false;
 
+    /// <summary>Starts noticing real mouse movement by the person; see <see cref="UserTakeovers"/>.</summary>
+    IDisposable? WatchUser() => null;
+
+    /// <summary>Grows each time the person deliberately moves the mouse while watched.</summary>
+    int UserTakeovers => 0;
+
     Point GetCursor();
 
     /// <summary>Presses or releases a button at the current cursor. Returns false when a press was blocked.</summary>
@@ -55,6 +61,8 @@ internal sealed class MacroPlayer
     public const int RepeatGapMilliseconds = 20;
     /// <summary>How long a "key" press is held during playback.</summary>
     public const int KeyTapMilliseconds = 30;
+    /// <summary>How long a click is held: longer than a 60 Hz frame, so games see both press and release.</summary>
+    public const int ClickHoldMilliseconds = 20;
     public const int ConditionPollMilliseconds = 50;
     public const int MaximumCallDepth = 8;
 
@@ -79,6 +87,8 @@ internal sealed class MacroPlayer
     /// <summary>When the previous move of the chain is due to end (timestamp), so timer slack never adds up.</summary>
     private long? _moveEnd;
     private Point? _moveTarget;
+    /// <summary>Set in the closing mouse-only part of the last run: the person moving the mouse ends the macro.</summary>
+    private int? _takeoversAtTail;
 
     public MacroPlayer(
         IMacroInput input,
@@ -117,7 +127,8 @@ internal sealed class MacroPlayer
             {
                 var waitsBefore = _waits;
                 _progress(_iteration, _options.Repeat, 0);
-                await RunNodesAsync(_options.Program.Nodes).ConfigureAwait(false);
+                if (_iteration == _options.Repeat) await RunLastAsync(_options.Program.Nodes).ConfigureAwait(false);
+                else await RunNodesAsync(_options.Program.Nodes).ConfigureAwait(false);
                 if (_waits == waitsBefore) await PauseAsync(1).ConfigureAwait(false);
             }
             return SessionEndReason.MacroCompleted;
@@ -133,9 +144,31 @@ internal sealed class MacroPlayer
         }
     }
 
-    private async Task RunNodesAsync(IReadOnlyList<MacroNode> nodes)
+    /// <summary>
+    /// A recording usually ends with the hand drifting toward the stop key: seconds of tiny moves after the
+    /// last real action. The macro looks finished but still steers the mouse, so as soon as the person
+    /// moves the real mouse in that closing part, the macro ends and lets go.
+    /// </summary>
+    private async Task RunLastAsync(IReadOnlyList<MacroNode> nodes)
     {
-        for (var index = 0; index < nodes.Count; index++)
+        var tail = nodes.Count;
+        while (tail > 0 && nodes[tail - 1] is MacroMove or MacroWait or MacroStatus) tail--;
+        if (!nodes.Skip(tail).Any(node => node is MacroMove))
+        {
+            await RunNodesAsync(nodes).ConfigureAwait(false);
+            return;
+        }
+        await RunNodesAsync(nodes, 0, tail).ConfigureAwait(false);
+        using var watch = _input.WatchUser();
+        _takeoversAtTail = _input.UserTakeovers;
+        await RunNodesAsync(nodes, tail, nodes.Count).ConfigureAwait(false);
+    }
+
+    private Task RunNodesAsync(IReadOnlyList<MacroNode> nodes) => RunNodesAsync(nodes, 0, nodes.Count);
+
+    private async Task RunNodesAsync(IReadOnlyList<MacroNode> nodes, int first, int end)
+    {
+        for (var index = first; index < end; index++)
         {
             var node = nodes[index];
             _token.ThrowIfCancellationRequested();
@@ -182,7 +215,7 @@ internal sealed class MacroPlayer
                 for (var time = 0; time < click.Times; time++)
                 {
                     if (time > 0) await PauseAsync(RepeatGapMilliseconds).ConfigureAwait(false);
-                    Click(click);
+                    await ClickAsync(click).ConfigureAwait(false);
                 }
                 break;
             case MacroButtonState state:
@@ -317,7 +350,7 @@ internal sealed class MacroPlayer
         _heldKeys.Remove(key);
     }
 
-    private void Click(MacroClick click)
+    private async Task ClickAsync(MacroClick click)
     {
         var physical = click.Double ? 2 : 1;
         if (!_reserveClicks(physical)) throw new EndSignal(SessionEndReason.ClickLimit);
@@ -330,7 +363,11 @@ internal sealed class MacroPlayer
                 _clicked(ClickResult.Blocked(_input.GetCursor()));
                 return;
             }
-            _input.Button(click.Button, false);
+            _heldButtons.Add(click.Button);
+            // Not part of a pause: a cancelled macro releases the button in ReleaseAll.
+            await Task.Delay(ClickHoldMilliseconds, _token).ConfigureAwait(false);
+            ButtonUp(click.Button);
+            if (index + 1 < physical) await Task.Delay(ClickHoldMilliseconds, _token).ConfigureAwait(false);
         }
         _clicked(ClickResult.Sent(_input.GetCursor(), physical));
     }
@@ -483,9 +520,19 @@ internal sealed class MacroPlayer
         await DelayRawAsync(TimeSpan.FromMilliseconds(Math.Max(0, scaled))).ConfigureAwait(false);
     }
 
+    private static readonly TimeSpan TailSlice = TimeSpan.FromMilliseconds(50);
+
     private async Task DelayRawAsync(TimeSpan delay)
     {
         _waits++;
+        // Short slices in the closing part, so a long pause there cannot hold the mouse back either.
+        while (_takeoversAtTail is { } before)
+        {
+            if (_input.UserTakeovers != before) throw new EndSignal(SessionEndReason.MacroCompleted);
+            if (delay <= TailSlice) break;
+            await _delay(TailSlice).ConfigureAwait(false);
+            delay -= TailSlice;
+        }
         await _delay(delay).ConfigureAwait(false);
         if (_durationReached()) throw new EndSignal(SessionEndReason.DurationLimit);
     }
