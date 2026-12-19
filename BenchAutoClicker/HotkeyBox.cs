@@ -27,6 +27,9 @@ internal sealed class HotkeyBox : Control
         }
     }
 
+    /// <summary>Shown muted while no shortcut is set.</summary>
+    public string Placeholder { get; set; } = string.Empty;
+
     public bool IsCapturing { get; private set; }
     public string CaptureError => _captureError;
 
@@ -184,11 +187,11 @@ internal sealed class HotkeyBox : Control
         using var border = new Pen(IsCapturing || Focused ? Theme.Accent : _hovered ? Theme.Subtle : Theme.Border);
         e.Graphics.FillPath(fill, path);
         e.Graphics.DrawPath(border, path);
-        var text = IsCapturing ? (_preview.Length > 0 ? _preview : AppStrings.T("Нажмите сочетание…", "Press a shortcut…")) : Value;
+        var text = IsCapturing ? (_preview.Length > 0 ? _preview : AppStrings.T("Нажмите сочетание…", "Press a shortcut…")) : Value.Length > 0 ? Value : Placeholder;
         var textRectangle = Rectangle.Inflate(ClientRectangle, -LogicalToDeviceUnits(12), 0);
         textRectangle.Width = Math.Max(1, textRectangle.Width - LogicalToDeviceUnits(22));
         TextRenderer.DrawText(e.Graphics, text, Font, textRectangle,
-            Enabled ? IsCapturing ? Theme.AccentText : Theme.Text : Theme.Muted,
+            Enabled ? IsCapturing ? Theme.AccentText : Value.Length > 0 ? Theme.Text : Theme.Muted : Theme.Muted,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         using var iconFont = new Font("Segoe MDL2 Assets", 10F);
         TextRenderer.DrawText(e.Graphics, "\uE765", iconFont,

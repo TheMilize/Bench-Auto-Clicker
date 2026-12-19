@@ -118,6 +118,7 @@ internal sealed partial class MainForm : BufferedForm
             ? new MacroLibrary()
             : new MacroLibrary(Path.Combine(Path.GetTempPath(), "BenchAutoClicker-checks", Environment.ProcessId.ToString(), "Macros"));
         if (persistSettings) _macroLibrary.SeedIfEmpty();
+        _macroLibrary.NameChanged += MacroNameChanged;
         _speedCps = CreateNumber(0.2m, 50, 5, 0.2m, 1, " CPS");
         _speedIntervalMs = CreateNumber(20, 5000, 200, 10, 0, AppStrings.T(" мс"));
         _randomMinimum = CreateNumber(0.1m, 3600, 1, 0.5m, 1, AppStrings.T(" с"));
@@ -436,13 +437,13 @@ internal sealed partial class MainForm : BufferedForm
             BackColor = Theme.Card,
             Margin = Padding.Empty,
             Padding = new Padding(0, 4, 0, 0),
-            ColumnCount = 4,
+            ColumnCount = 5,
             RowCount = 1
         };
         strip.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         _presetStrip = strip;
-        // The fourth button exists only in Macro mode ("repeat until stopped").
-        _presetButtons = new RoundedButton[4];
+        // The last two buttons exist only in Macro mode ("repeat until stopped" and macro shortcuts).
+        _presetButtons = new RoundedButton[5];
         for (var index = 0; index < _presetButtons.Length; index++)
         {
             strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3));
@@ -496,24 +497,24 @@ internal sealed partial class MainForm : BufferedForm
         {
             ClickMode.RandomInterval => new[] { AppStrings.T("1–15 с"), AppStrings.T("3–8 с"), AppStrings.T("0,5–2 с") },
             ClickMode.Burst => new[] { "3 × 5 CPS", "5 × 10 CPS", "10 × 20 CPS" },
-            // Four buttons share the row: keep captions short enough for the 360 px layout.
+            // Five buttons share the row: keep captions short enough for the 360 px layout.
             ClickMode.Macro => new[] { AppStrings.T("Редактор", "Editor"), AppStrings.T("● Запись"), AppStrings.T("Добавить", "Add"),
                 _hotkeys.Toggle.Length <= 4
                     ? AppStrings.Format("∞ До {0}", "∞ Until {0}", _hotkeys.Toggle)
-                    : AppStrings.T("∞ Повтор", "∞ Loop") },
+                    : AppStrings.T("∞ Повтор", "∞ Loop"), AppStrings.T("Клавиши", "Keys") },
             _ => new[] { AppStrings.T("1 CPS · Тихо"), AppStrings.T("5 CPS · Баланс"), AppStrings.T("20 CPS · Быстро") }
         };
         var count = labels.Length;
-        if (_presetStrip is { } strip && _presetButtons[3].Visible != (count == 4))
+        if (_presetStrip is { } strip && _presetButtons[3].Visible != (count == 5))
         {
             strip.SuspendLayout();
-            for (var column = 0; column < 4; column++)
+            for (var column = 0; column < _presetButtons.Length; column++)
             {
                 strip.ColumnStyles[column] = column < count
                     ? new ColumnStyle(SizeType.Percent, 100F / count)
                     : new ColumnStyle(SizeType.Absolute, 0);
             }
-            _presetButtons[3].Visible = count == 4;
+            _presetButtons[3].Visible = _presetButtons[4].Visible = count == 5;
             strip.ResumeLayout(true);
         }
         var tips = _selectedMode == ClickMode.Macro
@@ -522,7 +523,9 @@ internal sealed partial class MainForm : BufferedForm
                 AppStrings.T("Открыть редактор и библиотеку макросов", "Open the macro editor and library"),
                 AppStrings.T("Записать новый макрос (F8 — начать/остановить запись)", "Record a new macro (F8 starts/stops recording)"),
                 AppStrings.T("Добавить макрос из файла (.bmacro или .txt), например присланный другом", "Add a macro from a file (.bmacro or .txt), for example one a friend sent"),
-                AppStrings.Format("Повторять макрос без конца, пока снова не нажата {0}", "Repeat the macro until {0} is pressed again", _hotkeys.Toggle)
+                AppStrings.Format("Повторять макрос без конца, пока снова не нажата {0}", "Repeat the macro until {0} is pressed again", _hotkeys.Toggle),
+                AppStrings.T("Назначить макросам свои клавиши и запускать их без выбора в окне",
+                    "Give macros their own shortcuts and start them without selecting")
             }
             : null;
         for (var index = 0; index < _presetButtons.Length; index++)
@@ -911,9 +914,9 @@ internal sealed partial class MainForm : BufferedForm
         }
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(MacroBinding? binding = null)
     {
-        var configuration = CreateConfiguration();
+        var configuration = binding is null ? CreateConfiguration() : CreateMacroConfiguration(binding);
         if (configuration is null)
         {
             return;
@@ -922,6 +925,7 @@ internal sealed partial class MainForm : BufferedForm
         SavePreferences();
         Interlocked.Increment(ref _runGeneration);
         _sessionConfiguration = configuration;
+        _sessionMacro = configuration.Mode == ClickMode.Macro ? binding?.Macro ?? SelectedMacroName : null;
         _engineStartedForSession = false;
         _limitCompleted = false;
         _sessionClicks = 0;
@@ -936,7 +940,8 @@ internal sealed partial class MainForm : BufferedForm
         ToggleSettings(false);
         _startButton.ApplyState(true);
 
-        var delaySeconds = (int)_startDelay.Value;
+        // A macro's own key is pressed in the target window: there is nothing to switch to.
+        var delaySeconds = binding is null ? (int)_startDelay.Value : 0;
         _countdownCancellation = new CancellationTokenSource();
         var countdownToken = _countdownCancellation.Token;
         try
@@ -969,13 +974,15 @@ internal sealed partial class MainForm : BufferedForm
 
             _sessionActive = true;
             _engineStartedForSession = true;
-            if (_selectedMode == ClickMode.Speed)
+            if (configuration.Mode == ClickMode.Speed)
             {
                 _nextEventLabel.Text = AppStrings.Format("Интервал: {0:0} мс", "Interval: {0:0} ms", _speedIntervalMs.Value);
             }
-            else if (_selectedMode == ClickMode.Macro)
+            else if (configuration.Mode == ClickMode.Macro)
             {
-                _nextEventLabel.Text = AppStrings.T("Макрос запущен");
+                _nextEventLabel.Text = binding is null
+                    ? AppStrings.T("Макрос запущен")
+                    : AppStrings.Format("Запущен «{0}»", "Running “{0}”", binding.Macro);
             }
             else
             {
@@ -1040,36 +1047,46 @@ internal sealed partial class MainForm : BufferedForm
         SetRunState(AppRunState.Stopped);
     }
 
+    private bool EmergencyStopReady()
+    {
+        if (_emergencyHotKeyRegistered) return true;
+        ShowValidation(AppStrings.T("Не удалось зарегистрировать глобальную клавишу аварийной остановки. Закройте программу, которая перехватывает Ctrl+Shift+F6 и Ctrl+Shift+F12, затем перезапустите Bench Auto Clicker."));
+        return false;
+    }
+
+    private ClickConfiguration? CreateMacroConfiguration(MacroBinding? binding)
+    {
+        CommitNumberInputs();
+        if (!EmergencyStopReady()) return null;
+        var macro = CreateMacroOptions(binding);
+        return macro is null
+            ? null
+            : new ClickConfiguration(
+                ClickMode.Macro,
+                MouseAction.Left,
+                TargetMode.Cursor,
+                Point.Empty,
+                0,
+                (double)_speedIntervalMs.Value,
+                (double)_randomMinimum.Value,
+                (double)_randomMaximum.Value,
+                (int)_burstCount.Value,
+                (double)_burstCps.Value,
+                (double)_burstPause.Value,
+                Handle,
+                (long)_maxClicks.Value,
+                (double)_maxDuration.Value,
+                macro);
+    }
+
     private ClickConfiguration? CreateConfiguration()
     {
         CommitNumberInputs();
-        if (!_emergencyHotKeyRegistered)
-        {
-            ShowValidation(AppStrings.T("Не удалось зарегистрировать глобальную клавишу аварийной остановки. Закройте программу, которая перехватывает Ctrl+Shift+F6 и Ctrl+Shift+F12, затем перезапустите Bench Auto Clicker."));
-            return null;
-        }
+        if (!EmergencyStopReady()) return null;
 
         if (_selectedMode == ClickMode.Macro)
         {
-            var macro = CreateMacroOptions();
-            return macro is null
-                ? null
-                : new ClickConfiguration(
-                    ClickMode.Macro,
-                    MouseAction.Left,
-                    TargetMode.Cursor,
-                    Point.Empty,
-                    0,
-                    (double)_speedIntervalMs.Value,
-                    (double)_randomMinimum.Value,
-                    (double)_randomMaximum.Value,
-                    (int)_burstCount.Value,
-                    (double)_burstCps.Value,
-                    (double)_burstPause.Value,
-                    Handle,
-                    (long)_maxClicks.Value,
-                    (double)_maxDuration.Value,
-                    macro);
+            return CreateMacroConfiguration(null);
         }
 
         if (_selectedMode == ClickMode.RandomInterval && _randomMinimum.Value > _randomMaximum.Value)
