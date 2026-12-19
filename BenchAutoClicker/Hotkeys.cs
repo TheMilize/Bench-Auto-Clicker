@@ -9,7 +9,8 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
     public const uint Control = 0x0002;
     public const uint Shift = 0x0004;
 
-    public static bool TryParse(string? value, out HotkeyGesture gesture)
+    /// <param name="allowPlain">Also accept a single ordinary key such as G or 5 (macro shortcuts only).</param>
+    public static bool TryParse(string? value, out HotkeyGesture gesture, bool allowPlain = false)
     {
         gesture = default;
         if (string.IsNullOrWhiteSpace(value)) return false;
@@ -33,21 +34,22 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
             }
             if (key != Keys.None || !TryParseKey(part, out key)) return false;
         }
-        if (!IsSupported(modifiers, key)) return false;
+        if (!IsSupported(modifiers, key, allowPlain)) return false;
         gesture = new HotkeyGesture(modifiers, key);
         return true;
     }
 
-    public static bool TryFromKeys(Keys keyData, out HotkeyGesture gesture, out string error)
+    public static bool TryFromKeys(Keys keyData, out HotkeyGesture gesture, out string error, bool allowPlain = false)
     {
         gesture = default;
         var key = keyData & Keys.KeyCode;
         var modifiers = ((keyData & Keys.Control) != 0 ? Control : 0u)
             | ((keyData & Keys.Alt) != 0 ? Alt : 0u)
             | ((keyData & Keys.Shift) != 0 ? Shift : 0u);
-        if (!IsSupported(modifiers, key))
+        if (!IsSupported(modifiers, key, allowPlain))
         {
-            error = AppStrings.T("Используйте F1–F24 или Ctrl / Alt с другой клавишей.",
+            error = allowPlain ? AppStrings.T("Эту клавишу назначить нельзя. Выберите другую.",
+                "This key cannot be assigned. Choose another one.") : AppStrings.T("Используйте F1–F24 или Ctrl / Alt с другой клавишей.",
                 "Use F1–F24 or Ctrl / Alt with another key.");
             return false;
         }
@@ -56,7 +58,14 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
         return true;
     }
 
-    public bool Matches(Keys keyData) => TryFromKeys(keyData, out var candidate, out _) && this == candidate;
+    public bool Matches(Keys keyData) => TryFromKeys(keyData, out var candidate, out _, allowPlain: true) && this == candidate;
+
+    /// <summary>An ordinary typing key: taking it globally means it cannot be typed.</summary>
+    public bool IsPlain => !IsSupported(Modifiers, Key, false);
+
+    public bool IsMouse => IsMouseKey(Key);
+
+    private static bool IsMouseKey(Keys key) => key is Keys.MButton or Keys.XButton1 or Keys.XButton2;
 
     public bool IsReserved => this == new HotkeyGesture(0, Keys.F7)
         || this == new HotkeyGesture(Control | Shift, Keys.F6)
@@ -74,7 +83,11 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
 
     private static bool TryParseKey(string part, out Keys key)
     {
-        key = Keys.None;
+        key = part.ToUpperInvariant() switch
+        {
+            "MOUSE3" => Keys.MButton, "MOUSE4" => Keys.XButton1, "MOUSE5" => Keys.XButton2, _ => Keys.None
+        };
+        if (key != Keys.None) return true;
         if (part.Length == 1)
         {
             var character = char.ToUpperInvariant(part[0]);
@@ -94,9 +107,11 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
         return Enum.TryParse(part, true, out key) && (key & Keys.KeyCode) == key && IsKeySupported(key);
     }
 
-    private static bool IsSupported(uint modifiers, Keys key) => (modifiers & ~(Alt | Control | Shift)) == 0
+    private static bool IsSupported(uint modifiers, Keys key, bool allowPlain) => IsMouseKey(key)
+        ? allowPlain && modifiers == 0
+        : (modifiers & ~(Alt | Control | Shift)) == 0
         && IsKeySupported(key)
-        && (key is >= Keys.F1 and <= Keys.F24 || (modifiers & (Control | Alt)) != 0);
+        && (allowPlain || key is >= Keys.F1 and <= Keys.F24 || (modifiers & (Control | Alt)) != 0);
 
     private static bool IsKeySupported(Keys key) => key is >= Keys.F1 and <= Keys.F24
         or >= Keys.A and <= Keys.Z or >= Keys.D0 and <= Keys.D9
@@ -107,7 +122,9 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
         or Keys.OemQuestion or Keys.OemSemicolon or Keys.OemQuotes or Keys.OemOpenBrackets
         or Keys.OemCloseBrackets or Keys.OemPipe or Keys.Oemtilde or Keys.OemBackslash;
 
-    private static string KeyName(Keys key) => key is >= Keys.D0 and <= Keys.D9
+    private static string KeyName(Keys key) => IsMouseKey(key)
+        ? key == Keys.MButton ? "Mouse3" : key == Keys.XButton1 ? "Mouse4" : "Mouse5"
+        : key is >= Keys.D0 and <= Keys.D9
         ? ((int)key - (int)Keys.D0).ToString(CultureInfo.InvariantCulture)
         : key.ToString();
 }

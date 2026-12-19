@@ -5,7 +5,8 @@ namespace BenchAutoClicker;
 /// <summary>
 /// Notices when the person moves the real mouse, so a macro that has only mouse motion left to play
 /// can hand the mouse back at once. Injected input has no device handle and is not counted.
-/// Runs only while somebody is watching.
+/// Also reports the side and middle buttons, which cannot be global hotkeys in Windows; they still
+/// reach the window under the cursor. Runs only while somebody is watching.
 /// </summary>
 internal static class UserMouse
 {
@@ -22,6 +23,9 @@ internal static class UserMouse
 
     /// <summary>Grows each time the person makes a deliberate movement.</summary>
     public static int Takeovers => Volatile.Read(ref s_takeovers);
+
+    /// <summary>A real middle (4) or side (5, 6) button was pressed; the value is its virtual-key code. Raised on the listener thread.</summary>
+    public static event Action<int>? ButtonPressed;
 
     public static IDisposable Watch()
     {
@@ -47,10 +51,11 @@ internal static class UserMouse
         var registered = window != IntPtr.Zero && Register(0x100, window);
         ready.Set();
         var moved = 0;
+        var buffer = new byte[8 + 2 * IntPtr.Size + 24];
         uint last = 0;
         while (GetMessage(out var message, IntPtr.Zero, 0, 0) > 0)
         {
-            if (message.Id == WmInput && ReadMotion(message.LParam) is var motion and > 0)
+            if (message.Id == WmInput && Read(message.LParam, buffer) is var motion and > 0)
             {
                 if (unchecked(message.Time - last) > BurstGapMilliseconds) moved = 0;
                 last = message.Time;
@@ -70,18 +75,23 @@ internal static class UserMouse
     private static bool Register(uint flags, IntPtr window) =>
         RegisterRawInputDevices([new DEVICE { Page = 1, Usage = 2, Flags = flags, Target = window }], 1, (uint)Marshal.SizeOf<DEVICE>());
 
-    private static int ReadMotion(IntPtr handle)
+    private static int Read(IntPtr handle, byte[] buffer)
     {
         var header = 8 + 2 * IntPtr.Size;
-        var buffer = new byte[header + 24];
         var size = (uint)buffer.Length;
         if (GetRawInputData(handle, 0x10000003, buffer, ref size, (uint)header) is 0 or uint.MaxValue) return 0;
         var device = IntPtr.Size == 8 ? BitConverter.ToInt64(buffer, 8) : BitConverter.ToInt32(buffer, 8);
         var isMouse = BitConverter.ToUInt32(buffer, 0) == 0;
+        if (isMouse && device != 0 && PressedButton(BitConverter.ToUInt16(buffer, header + 4)) is var button and > 0)
+            ButtonPressed?.Invoke(button);
         var absolute = (BitConverter.ToUInt16(buffer, header) & 1) != 0;
         if (!isMouse || device == 0 || absolute) return 0;
         return Math.Abs(BitConverter.ToInt32(buffer, header + 12)) + Math.Abs(BitConverter.ToInt32(buffer, header + 16));
     }
+
+    /// <summary>Maps RI_MOUSE_* "button down" flags to virtual-key codes; 0 for anything else.</summary>
+    internal static int PressedButton(ushort flags) =>
+        (flags & 0x0040) != 0 ? 5 : (flags & 0x0100) != 0 ? 6 : (flags & 0x0010) != 0 ? 4 : 0;
 
     private sealed class Watcher : IDisposable
     {

@@ -8,6 +8,7 @@ internal sealed partial class MainForm
     private const int HotKeyMacroFirst = 200;
     private IReadOnlyList<(int Id, HotkeyGesture Gesture, MacroBinding Binding)> _macroHotkeys = [];
     private string? _sessionMacro;
+    private IDisposable? _mouseButtons;
 
     /// <summary>Damaged, deleted or clashing entries are left out, so they never break the main shortcuts.</summary>
     private void RefreshMacroHotkeys()
@@ -16,7 +17,7 @@ internal sealed partial class MainForm
         var result = new List<(int, HotkeyGesture, MacroBinding)>();
         foreach (var binding in _preferences.MacroBindings ?? [])
         {
-            if (binding?.Macro is null || !HotkeyGesture.TryParse(binding.Hotkey, out var gesture) || gesture.IsReserved ||
+            if (binding?.Macro is null || !HotkeyGesture.TryParse(binding.Hotkey, out var gesture, allowPlain: true) || gesture.IsReserved ||
                 !_macroLibrary.Exists(binding.Macro) || !used.Add(gesture)) continue;
             result.Add((HotKeyMacroFirst + result.Count, gesture, binding));
         }
@@ -84,7 +85,7 @@ internal sealed partial class MainForm
         {
             if (_closing) return;
             if (IsBusy || _sessionActive) await StopAllAsync(AppStrings.T("Остановлено пользователем"));
-            var occupied = _macroHotkeys.Where(item => !_registeredHotkeys.ContainsKey(item.Id))
+            var occupied = _macroHotkeys.Where(item => !item.Gesture.IsPlain && !_registeredHotkeys.ContainsKey(item.Id))
                 .Select(item => item.Gesture.ToString()).ToArray();
             SuspendHotkeys();
             using var dialog = new MacroKeysForm(_macroLibrary.List(), _preferences.MacroBindings ?? [], CheckMacroBindings, occupied);
@@ -110,8 +111,8 @@ internal sealed partial class MainForm
             .Select(binding => binding.Hotkey).ToHashSet();
         foreach (var binding in bindings)
         {
-            if (!HotkeyGesture.TryParse(binding.Hotkey, out var gesture))
-                return AppStrings.T("Задайте F-клавишу или сочетание с Ctrl / Alt.", "Choose an F-key or a shortcut with Ctrl / Alt.");
+            if (!HotkeyGesture.TryParse(binding.Hotkey, out var gesture, allowPlain: true))
+                return AppStrings.T("Эту клавишу назначить нельзя. Выберите другую.", "This key cannot be assigned. Choose another one.");
             if (gesture.IsReserved || gesture == new HotkeyGesture(0, Keys.F8))
                 return AppStrings.T($"{gesture} занято самим приложением (точка, запись или аварийный стоп).",
                     $"{gesture} is used by the app itself (point, recording or emergency stop).");
@@ -121,13 +122,70 @@ internal sealed partial class MainForm
                         $"{gesture} is assigned to two macros: “{other}” and “{binding.Macro}”.")
                     : AppStrings.T($"{gesture} уже используется для запуска или выбора режима.",
                         $"{gesture} already starts the app or selects a mode.");
-            if (known.Contains(gesture.ToString()) || !IsHandleCreated) continue;
+            if (gesture.IsMouse || known.Contains(gesture.ToString()) || !IsHandleCreated) continue;
             const int probe = 199;
             if (!NativeInterop.RegisterHotKey(Handle, probe, gesture.Modifiers | ModNoRepeat, (uint)gesture.Key))
                 return UnavailableShortcut(gesture);
             NativeInterop.UnregisterHotKey(Handle, probe);
         }
+        // A macro that presses one of these keys would stop or switch itself: say so here, not over the game.
+        foreach (var binding in bindings)
+        {
+            if (FindHotkeyConflict(ProgramsOf(binding.Macro), taken.Keys) is { } pressed)
+                return AppStrings.T($"Макрос «{binding.Macro}» сам нажимает {pressed}. Выберите другую клавишу.",
+                    $"The macro “{binding.Macro}” presses {pressed} itself. Choose a different key.");
+        }
         return null;
+    }
+
+    private IEnumerable<MacroProgram> ProgramsOf(string name)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>([name]);
+        while (queue.TryDequeue(out var current))
+        {
+            if (!seen.Add(current) || _macroLibrary.Resolve(current) is not { } program) continue;
+            yield return program;
+            foreach (var call in program.Calls) queue.Enqueue(call);
+        }
+    }
+
+    private void RegisterMacroHotkeys(bool windowActive)
+    {
+        // Letters and digits stay typable in this window, for example in its number fields.
+        foreach (var (id, gesture, _) in _macroHotkeys)
+        {
+            if (gesture.IsMouse) continue;
+            if (windowActive && gesture.IsPlain) UnregisterGesture(id);
+            else RegisterGesture(id, gesture);
+        }
+        if (!_macroHotkeys.Any(item => item.Gesture.IsMouse)) StopMouseButtons();
+        else if (_mouseButtons is null)
+        {
+            UserMouse.ButtonPressed += MouseButtonPressed;
+            _mouseButtons = UserMouse.Watch();
+        }
+    }
+
+    private void StopMouseButtons()
+    {
+        if (_mouseButtons is null) return;
+        UserMouse.ButtonPressed -= MouseButtonPressed;
+        _mouseButtons.Dispose();
+        _mouseButtons = null;
+    }
+
+    private void MouseButtonPressed(int button) => PostToUi(() =>
+    {
+        if (_hotkeysSuspended || _preferencesOpen) return;
+        var item = _macroHotkeys.FirstOrDefault(entry => entry.Gesture.Key == (Keys)button);
+        if (item.Binding is { } binding) _ = RunBoundMacroAsync(binding, item.Gesture);
+    });
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if (!_hotkeysSuspended && !_closing) RegisterMacroHotkeys(windowActive: true);
     }
 
     [DllImport("user32.dll")]

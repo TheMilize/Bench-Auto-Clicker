@@ -1503,6 +1503,7 @@ internal sealed partial class MainForm : BufferedForm
     {
         _localKeysDown.Clear();
         base.OnDeactivate(eventArgs);
+        if (!_hotkeysSuspended && !_closing) RegisterMacroHotkeys(windowActive: false);
     }
 
     protected override void OnHandleCreated(EventArgs eventArgs)
