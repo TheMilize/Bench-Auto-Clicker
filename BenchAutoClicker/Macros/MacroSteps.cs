@@ -21,6 +21,9 @@ public enum MacroStepKind
 public sealed record MacroStep(int Line, int Depth, MacroStepKind Kind, string Title, string Detail, string Source, string? Error)
 {
     public bool IsBlockEnd => Kind == MacroStepKind.End;
+
+    /// <summary>What a screen reader says for the row.</summary>
+    public override string ToString() => Detail.Length == 0 ? Title : $"{Title}, {Detail}";
 }
 
 public enum MacroFieldKind
@@ -58,7 +61,8 @@ public sealed class MacroStepTemplate(string command, IReadOnlyList<MacroField> 
         var parts = new List<string> { Command };
         foreach (var field in Fields)
         {
-            var value = field.Value.Trim();
+            // Spaces are part of a text: "type" with a single space presses the space bar.
+            var value = field.Kind == MacroFieldKind.Text ? field.Value : field.Value.Trim();
             if (value.Length == 0)
             {
                 if (field.Optional) continue;

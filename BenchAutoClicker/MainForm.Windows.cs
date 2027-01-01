@@ -18,7 +18,8 @@ internal sealed partial class MainForm
             _shellConfigured = true;
             _trayController = new TrayController(CreateTraySnapshot,
                 () => _ = ToggleRunningAsync(),
-                mode => TrySelectMode(mode), ShowMainSettings, ExitApplication);
+                mode => TrySelectMode(mode), ShowMainSettings, ExitApplication,
+                new TrayMacros(ListTrayMacros, StartTrayMacro, SetMacroEnabled));
             SystemEvents.UserPreferenceChanged += WindowsUserPreferenceChanged;
         }
         _trayController!.SetVisible(_preferences.TrayMode);
@@ -26,7 +27,6 @@ internal sealed partial class MainForm
         if (_preferences.TrayMode)
         {
             _allowMainWindow = false;
-            ShowInTaskbar = false;
             if (Visible)
             {
                 Hide();
@@ -54,7 +54,6 @@ internal sealed partial class MainForm
             return;
         }
         _allowMainWindow = true;
-        ShowInTaskbar = true;
         if (WindowState == FormWindowState.Minimized)
         {
             WindowState = FormWindowState.Normal;
@@ -72,8 +71,9 @@ internal sealed partial class MainForm
         }
         _allowMainWindow = false;
         _trayController!.SetVisible(true);
+        // A hidden window has no taskbar button. Changing ShowInTaskbar as well would make Windows Forms
+        // recreate every control: half a second, and several on a second monitor with another scale.
         Hide();
-        ShowInTaskbar = false;
     }
 
     protected override void SetVisibleCore(bool value)
@@ -94,7 +94,8 @@ internal sealed partial class MainForm
         _statusPill.State == AppRunState.Running,
         _statusPill.State == AppRunState.Countdown,
         _engineStartedForSession ? _engine.TotalClicks : 0,
-        _nextEventLabel.Text, _toggleHotKeyRegistered, _emergencyHotKeyText.Replace(" + ", "+"), _hotkeys);
+        _nextEventLabel.Text, _toggleHotKeyRegistered, _emergencyHotKeyText.Replace(" + ", "+"), _hotkeys,
+        IsBusy ? _sessionMacro : SelectedMacroName);
 
     private void RefreshShell()
     {
@@ -141,8 +142,9 @@ internal sealed partial class MainForm
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
+            var macros = _macroLibrary.List().Select(name => (name, MacroHotkey(name))).ToArray();
             using var dialog = new PreferencesForm(new AppPreferences(_preferences.Language,
-                launchAtLogin, _preferences.TrayMode, _hotkeys), CheckHotkeyAvailability);
+                launchAtLogin, _preferences.TrayMode, _hotkeys, _macroLibrary.Disabled), CheckAppPreferences, macros);
             var dialogResult = dialog.ShowDialog(this);
             requested = dialog.RequestedAction;
             if (dialogResult != DialogResult.OK) return;
@@ -255,7 +257,8 @@ internal sealed partial class MainForm
         _preferences.Language = AppStrings.NormalizeLanguage(preferences.Language);
         _preferences.LaunchAtLogin = preferences.LaunchAtLogin;
         _preferences.TrayMode = preferences.TrayMode;
-        SetLanguage(_preferences.Language);
+        if (preferences.DisabledMacros is { } disabled) _macroLibrary.SetDisabled(disabled);
+        SetLanguage(_preferences.Language); // Also rebuilds the list of macros.
         if (!_shellConfigured)
         {
             ConfigureShell(false);

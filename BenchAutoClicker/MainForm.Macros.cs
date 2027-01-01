@@ -27,20 +27,64 @@ internal sealed partial class MainForm
             CreateField(AppStrings.T("Разброс пауз, %"), _macroHumanize));
     }
 
+    /// <summary>Lists the macros that can be started; the ones switched off in settings stay in the editor only.</summary>
     private void RefreshMacroList(string? select)
     {
-        _macroNames = _macroLibrary.List();
-        var items = _macroNames.Count == 0 ? [AppStrings.T("Нет макросов")] : _macroNames.ToArray();
-        _macroSelect.ReplaceItems(items);
-        var index = select is null
-            ? -1
-            : _macroNames.ToList().FindIndex(name => name.Equals(select, StringComparison.OrdinalIgnoreCase));
-        _macroSelect.SelectedIndex = Math.Max(0, index);
-        var tip = _macroNames.Count == 0
+        var all = _macroLibrary.List();
+        var previous = SelectedMacroName;
+        _macroNames = all.Where(_macroLibrary.IsEnabled).ToArray();
+        _macroSelect.ReplaceItems(_macroNames.Count > 0 ? _macroNames.ToArray()
+            : [all.Count == 0 ? AppStrings.T("Нет макросов") : AppStrings.T("Все отключены", "All macros are off")]);
+        // The requested macro may be switched off: keep the one that was selected before.
+        var index = IndexOf(select);
+        _macroSelect.SelectedIndex = Math.Max(0, index >= 0 ? index : IndexOf(previous));
+        var tip = all.Count == 0
             ? AppStrings.T("Откройте «Редактор…» или «● Запись», чтобы создать макрос.",
                 "Open Editor… or ● Record to create a macro.")
             : AppStrings.Format("Макросы хранятся в {0}", "Macros are stored in {0}", _macroLibrary.Directory);
+        if (all.Count > _macroNames.Count)
+            tip += Environment.NewLine + AppStrings.Format("Отключено макросов: {0}. Включить их можно в настройках приложения.",
+                "Macros turned off: {0}. Turn them on in the application settings.", all.Count - _macroNames.Count);
         _toolTip.SetToolTip(_macroSelect, tip);
+
+        int IndexOf(string? name) => _macroNames.ToList().FindIndex(item => SameMacro(item, name));
+    }
+
+    private IReadOnlyList<TrayMacro> ListTrayMacros() =>
+        _macroLibrary.List().Select(name => new TrayMacro(name, MacroHotkey(name), _macroLibrary.IsEnabled(name))).ToArray();
+
+    /// <summary>The same as choosing the macro in the window and pressing start: with its delay, repeats and speed.</summary>
+    private void StartTrayMacro(string name)
+    {
+        if (_closing || _preferencesOpen || _hotkeysSuspended || _messageOpen || IsBusy) return;
+        RefreshMacroList(name);
+        if (!SameMacro(SelectedMacroName, name))
+        {
+            ShowValidation(AppStrings.Format("Макрос «{0}» не найден.", "Macro “{0}” was not found.", name));
+            return;
+        }
+        if (_selectedMode != ClickMode.Macro) SelectMode(ClickMode.Macro);
+        SettingsChanged();
+        _ = ToggleRunningAsync();
+    }
+
+    /// <summary>The switch of the settings window, for the tray. False when the macro stays as it was.</summary>
+    private bool SetMacroEnabled(string name, bool enabled)
+    {
+        if (_closing || _preferencesOpen || _hotkeysSuspended || _messageOpen || IsBusy) return false;
+        string[] disabled = [.. _macroLibrary.Disabled.Where(item => !SameMacro(item, name)), .. enabled ? [] : new[] { name }];
+        if (CheckMacroKeys(_hotkeys, disabled) is { } clash)
+        {
+            PostToUi(() => ShowValidation(clash)); // After the menu has closed.
+            return false;
+        }
+        SuspendHotkeys();
+        _macroLibrary.SetDisabled(disabled);
+        ResumeHotkeys();
+        RefreshMacroList(SelectedMacroName);
+        SavePreferences();
+        RefreshShell();
+        return true;
     }
 
     private void ApplyMacroPreset(int preset)
@@ -92,7 +136,9 @@ internal sealed partial class MainForm
             if (added is null) return;
             RefreshMacroList(added);
             if (_selectedMode != ClickMode.Macro) SelectMode(ClickMode.Macro);
-            _nextEventLabel.Text = AppStrings.Format("Добавлен макрос «{0}»", "Added macro “{0}”", added);
+            _nextEventLabel.Text = _macroLibrary.IsEnabled(added)
+                ? AppStrings.Format("Добавлен макрос «{0}»", "Added macro “{0}”", added)
+                : AppStrings.Format("«{0}» уже есть, но отключён в настройках", "“{0}” is already here, but off in settings", added);
             SettingsChanged();
         }
         finally
@@ -151,8 +197,11 @@ internal sealed partial class MainForm
         var name = binding?.Macro ?? SelectedMacroName;
         if (name is null)
         {
-            ShowValidation(AppStrings.T("Создайте макрос: нажмите «Редактор…» или «● Запись».",
-                "Create a macro first: click Editor… or ● Record."));
+            ShowValidation(_macroLibrary.List().Count == 0
+                ? AppStrings.T("Создайте макрос: нажмите «Редактор…» или «● Запись».",
+                    "Create a macro first: click Editor… or ● Record.")
+                : AppStrings.T("Все макросы отключены. Включите нужный в настройках приложения (кнопка-шестерёнка).",
+                    "All macros are off. Turn on the one you need in the application settings (gear button)."));
             return null;
         }
 
@@ -216,17 +265,17 @@ internal sealed partial class MainForm
         reserved.AddRange(macroKeys);
         foreach (var program in programs)
         {
-            foreach (var keys in CombosOf(program.Nodes))
+            foreach (var keys in CombosOf(program.Nodes, []))
             {
                 uint modifiers = 0;
                 var key = Keys.None;
                 foreach (var vk in keys)
                 {
-                    switch (vk)
+                    switch (MacroKeys.AnySide(vk))
                     {
-                        case MacroKeys.Control or 0xA2 or 0xA3: modifiers |= HotkeyGesture.Control; break;
-                        case MacroKeys.Shift or 0xA0 or 0xA1: modifiers |= HotkeyGesture.Shift; break;
-                        case MacroKeys.Alt or 0xA4 or 0xA5: modifiers |= HotkeyGesture.Alt; break;
+                        case MacroKeys.Control: modifiers |= HotkeyGesture.Control; break;
+                        case MacroKeys.Shift: modifiers |= HotkeyGesture.Shift; break;
+                        case MacroKeys.Alt: modifiers |= HotkeyGesture.Alt; break;
                         default: key = (Keys)vk; break;
                     }
                 }
@@ -237,20 +286,25 @@ internal sealed partial class MainForm
         return null;
     }
 
-    private static IEnumerable<ushort[]> CombosOf(IEnumerable<MacroNode> nodes)
+    /// <param name="held">Modifiers that an earlier "down" still holds: they join every following key.</param>
+    private static IEnumerable<ushort[]> CombosOf(IEnumerable<MacroNode> nodes, HashSet<ushort> held)
     {
         foreach (var node in nodes)
         {
             switch (node)
             {
-                case MacroKeyPress press: yield return press.Keys; break;
-                case MacroHold hold: yield return hold.Keys; break;
-                case MacroKeyState { Down: true } state: yield return state.Keys; break;
-                case MacroRepeat repeat: foreach (var combo in CombosOf(repeat.Body)) yield return combo; break;
-                case MacroWhile loop: foreach (var combo in CombosOf(loop.Body)) yield return combo; break;
+                case MacroKeyPress press: yield return [.. held, .. press.Keys]; break;
+                case MacroHold hold: yield return [.. held, .. hold.Keys]; break;
+                case MacroKeyState { Down: true } state:
+                    yield return [.. held, .. state.Keys];
+                    held.UnionWith(state.Keys.Select(MacroKeys.AnySide).Where(vk => vk is MacroKeys.Control or MacroKeys.Shift or MacroKeys.Alt));
+                    break;
+                case MacroKeyState state: held.ExceptWith(state.Keys.Select(MacroKeys.AnySide)); break;
+                case MacroRepeat repeat: foreach (var combo in CombosOf(repeat.Body, held)) yield return combo; break;
+                case MacroWhile loop: foreach (var combo in CombosOf(loop.Body, held)) yield return combo; break;
                 case MacroIf branch:
-                    foreach (var combo in CombosOf(branch.Then)) yield return combo;
-                    foreach (var combo in CombosOf(branch.Else)) yield return combo;
+                    foreach (var combo in CombosOf(branch.Then, [.. held])) yield return combo;
+                    foreach (var combo in CombosOf(branch.Else, [.. held])) yield return combo;
                     break;
             }
         }
@@ -294,7 +348,8 @@ internal sealed partial class MainForm
     private void UpdateModeSpecificControls()
     {
         if (_mouseAction is null || _captureButton is null) return;
-        var pointerOptions = !IsBusy && _selectedMode != ClickMode.Macro;
+        // Not IsBusy: the engine reports the end of a session a moment before its task is over.
+        var pointerOptions = _settingsEnabled && _selectedMode != ClickMode.Macro;
         _mouseAction.Enabled = pointerOptions;
         _targetMode.Enabled = pointerOptions;
         _jitterRadius.Enabled = pointerOptions;

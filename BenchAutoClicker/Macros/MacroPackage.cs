@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace BenchAutoClicker;
 
@@ -128,13 +129,16 @@ public static class MacroPackage
     /// </summary>
     public static IReadOnlyList<MacroImportItem> PlanImport(IEnumerable<MacroPackageEntry> entries, Func<string, string?> loadExisting)
     {
+        entries = entries.ToArray();
+        // A copy never takes the name of another macro of the package, or that one would be lost.
+        var reserved = entries.Select(entry => MacroLibrary.Clean(entry.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var renames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var items = new List<(MacroPackageEntry Entry, string Target, MacroImportStatus Status)>();
         foreach (var entry in entries)
         {
             var name = MacroLibrary.Clean(entry.Name);
-            if (planned.Contains(name)) continue;
+            if (!planned.Add(name)) continue;
             var existing = loadExisting(name);
             MacroImportStatus status;
             var target = name;
@@ -149,19 +153,12 @@ public static class MacroPackage
             else
             {
                 status = MacroImportStatus.Renamed;
-                for (var suffix = 2; ; suffix++)
-                {
-                    var candidate = MacroLibrary.Clean($"{name} {suffix}");
-                    if (loadExisting(candidate) is null && !planned.Contains(candidate))
-                    {
-                        target = candidate;
-                        break;
-                    }
-                }
+                target = MacroLibrary.NumberedName(name,
+                    candidate => reserved.Contains(candidate) || loadExisting(candidate) is not null);
+                reserved.Add(target);
                 renames[entry.Name] = target;
                 renames[name] = target;
             }
-            planned.Add(target);
             items.Add((entry, target, status));
         }
 
@@ -172,12 +169,18 @@ public static class MacroPackage
         }).ToArray();
     }
 
+    /// <summary>The command with the spaces after it, the macro name, and the rest of the line.</summary>
+    private static readonly Regex CallLine = new("""^(\s*(?:call|run)\s+)("(?:\\.|[^"\\])*"|\S+)(.*)$""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>Points calls at the new names. The rest of the script stays as it is, with its comments and line breaks.</summary>
     internal static string RewriteCalls(string script, IReadOnlyDictionary<string, string> renames)
     {
         if (renames.Count == 0) return script;
-        var lines = script.Split("\r\n");
+        var lines = script.Split('\n');
         for (var index = 0; index < lines.Length; index++)
         {
+            if (CallLine.Match(lines[index]) is not { Success: true } call) continue;
             List<string> tokens;
             try
             {
@@ -187,14 +190,10 @@ public static class MacroPackage
             {
                 continue;
             }
-            if (tokens.Count != 2 || !(tokens[0].Equals("call", StringComparison.OrdinalIgnoreCase) ||
-                                       tokens[0].Equals("run", StringComparison.OrdinalIgnoreCase)))
-                continue;
-            if (!renames.TryGetValue(tokens[1], out var target)) continue;
-            var indent = new string(lines[index].TakeWhile(char.IsWhiteSpace).ToArray());
-            lines[index] = $"{indent}{tokens[0]} {MacroParser.Quote(target)}";
+            if (tokens.Count != 2 || !renames.TryGetValue(tokens[1], out var target)) continue;
+            lines[index] = call.Groups[1].Value + MacroParser.Quote(target) + call.Groups[3].Value;
         }
-        return string.Join("\r\n", lines);
+        return string.Join('\n', lines);
     }
 
     /// <summary>Commands worth pointing out before running a macro from someone else.</summary>
@@ -208,24 +207,32 @@ public static class MacroPackage
         }
         return risks.ToArray();
 
+        void Combination(ushort[] pressed)
+        {
+            var keys = pressed.Select(MacroKeys.AnySide).ToHashSet();
+            if (keys.Contains(MacroKeys.Win))
+                risks.Add(MacroText.T(
+                    $"нажимает {MacroKeys.ComboName(pressed)} (Windows-сочетание: может открыть «Выполнить» и запускать программы)",
+                    $"presses {MacroKeys.ComboName(pressed)} (a Windows shortcut that can open Run and start programs)"));
+            else if (keys.Contains(MacroKeys.Alt) && keys.Contains(0x73))
+                risks.Add(MacroText.T("закрывает окна (Alt+F4)", "closes windows (Alt+F4)"));
+            else if (keys.Contains(MacroKeys.Control) && keys.Contains(MacroKeys.Shift) && keys.Contains(0x1B))
+                risks.Add(MacroText.T("открывает диспетчер задач", "opens Task Manager"));
+        }
+
         void Walk(IEnumerable<MacroNode> nodes)
         {
             foreach (var node in nodes)
             {
                 switch (node)
                 {
-                    case MacroKeyPress press when press.Keys.Contains(MacroKeys.Win):
-                        risks.Add(MacroText.T(
-                            $"нажимает {MacroKeys.ComboName(press.Keys)} (Windows-сочетание: может открыть «Выполнить» и запускать программы)",
-                            $"presses {MacroKeys.ComboName(press.Keys)} (a Windows shortcut that can open Run and start programs)"));
+                    case MacroKeyPress press:
+                        Combination(press.Keys);
                         break;
-                    case MacroKeyPress press when press.Keys.Contains(MacroKeys.Alt) && press.Keys.Contains((ushort)0x73):
-                        risks.Add(MacroText.T("закрывает окна (Alt+F4)", "closes windows (Alt+F4)"));
+                    case MacroHold hold:
+                        Combination(hold.Keys);
                         break;
-                    case MacroKeyPress press when press.Keys.Contains(MacroKeys.Control) && press.Keys.Contains(MacroKeys.Shift) && press.Keys.Contains((ushort)0x1B):
-                        risks.Add(MacroText.T("открывает диспетчер задач", "opens Task Manager"));
-                        break;
-                    case MacroKeyState { Down: true } state when state.Keys.Contains(MacroKeys.Win):
+                    case MacroKeyState { Down: true } state when state.Keys.Select(MacroKeys.AnySide).Contains(MacroKeys.Win):
                         risks.Add(MacroText.T("зажимает клавишу Win", "holds the Windows key"));
                         break;
                     case MacroType:

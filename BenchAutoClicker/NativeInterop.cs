@@ -41,6 +41,28 @@ internal static class NativeInterop
         _ = DwmSetWindowAttribute(windowHandle, 33, ref roundedCorners, sizeof(int));
     }
 
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint milliseconds);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint milliseconds);
+
+    /// <summary>
+    /// Asks Windows for 1 ms timers until the result is disposed. Without it timers fire about every
+    /// 16 ms, which turned 50 clicks per second into 32.
+    /// </summary>
+    public static IDisposable? UseFineTimers() => timeBeginPeriod(1) == 0 ? new FineTimers() : null;
+
+    private sealed class FineTimers : IDisposable
+    {
+        private int _ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0) _ = timeEndPeriod(1);
+        }
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool RegisterHotKey(IntPtr windowHandle, int id, uint modifiers, uint virtualKey);

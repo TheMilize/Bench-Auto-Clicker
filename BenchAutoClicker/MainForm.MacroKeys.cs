@@ -10,18 +10,27 @@ internal sealed partial class MainForm
     private string? _sessionMacro;
     private IDisposable? _mouseButtons;
 
-    /// <summary>Damaged, deleted or clashing entries are left out, so they never break the main shortcuts.</summary>
+    /// <summary>Clashing entries are left out, so they never break the main shortcuts.</summary>
     private void RefreshMacroHotkeys()
     {
         var used = UserHotkeys(_hotkeys).Select(item => item.Gesture).ToHashSet();
         var result = new List<(int, HotkeyGesture, MacroBinding)>();
+        foreach (var (gesture, binding) in UsableBindings(_macroLibrary.Disabled))
+        {
+            if (used.Add(gesture)) result.Add((HotKeyMacroFirst + result.Count, gesture, binding));
+        }
+        _macroHotkeys = result;
+    }
+
+    /// <summary>Damaged and deleted entries are left out, as are the macros in <paramref name="disabled"/>.</summary>
+    private IEnumerable<(HotkeyGesture Gesture, MacroBinding Binding)> UsableBindings(IReadOnlyCollection<string> disabled)
+    {
         foreach (var binding in _preferences.MacroBindings ?? [])
         {
             if (binding?.Macro is null || !HotkeyGesture.TryParse(binding.Hotkey, out var gesture, allowPlain: true) || gesture.IsReserved ||
-                !_macroLibrary.Exists(binding.Macro) || !used.Add(gesture)) continue;
-            result.Add((HotKeyMacroFirst + result.Count, gesture, binding));
+                disabled.Contains(binding.Macro, StringComparer.OrdinalIgnoreCase) || !_macroLibrary.Exists(binding.Macro)) continue;
+            yield return (gesture, binding);
         }
-        _macroHotkeys = result;
     }
 
     private void MacroNameChanged(string oldName, string? newName)
@@ -36,10 +45,13 @@ internal sealed partial class MainForm
     private static bool SameMacro(string? first, string? second) =>
         string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
 
+    private string MacroHotkey(string name) =>
+        (_preferences.MacroBindings ?? []).FirstOrDefault(binding => SameMacro(binding?.Macro, name))?.Hotkey ?? string.Empty;
+
     /// <summary>The macro's key starts it, pressed again stops it; another macro's key switches to that macro.</summary>
     private async Task RunBoundMacroAsync(MacroBinding binding, HotkeyGesture gesture)
     {
-        if (_closing || _preferencesOpen || _hotkeysSuspended) return;
+        if (_closing || _preferencesOpen || _hotkeysSuspended || _messageOpen) return;
         if (_countdownCancellation is { } countdown)
         {
             countdown.Cancel();
@@ -88,10 +100,13 @@ internal sealed partial class MainForm
             var occupied = _macroHotkeys.Where(item => !item.Gesture.IsPlain && !_registeredHotkeys.ContainsKey(item.Id))
                 .Select(item => item.Gesture.ToString()).ToArray();
             SuspendHotkeys();
-            using var dialog = new MacroKeysForm(_macroLibrary.List(), _preferences.MacroBindings ?? [], CheckMacroBindings, occupied);
+            using var dialog = new MacroKeysForm(_macroLibrary.List(), _preferences.MacroBindings ?? [], CheckMacroBindings, occupied,
+                _macroLibrary.Disabled);
             Theme.ApplyTo(dialog);
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             _preferences.MacroBindings = dialog.Result.ToList();
+            _macroLibrary.SetDisabled(dialog.Disabled);
+            RefreshMacroList(SelectedMacroName);
             SavePreferences();
         }
         finally
@@ -111,15 +126,10 @@ internal sealed partial class MainForm
             .Select(binding => binding.Hotkey).ToHashSet();
         foreach (var binding in bindings)
         {
-            if (!HotkeyGesture.TryParse(binding.Hotkey, out var gesture, allowPlain: true))
-                return AppStrings.T("Эту клавишу назначить нельзя. Выберите другую.", "This key cannot be assigned. Choose another one.");
-            if (gesture.IsReserved || gesture == new HotkeyGesture(0, Keys.F8))
-                return AppStrings.T($"{gesture} занято самим приложением (точка, запись или аварийный стоп).",
-                    $"{gesture} is used by the app itself (point, recording or emergency stop).");
+            if (!HotkeyGesture.TryParseMacroKey(binding.Hotkey, out var gesture, out var error)) return error;
             if (!taken.TryAdd(gesture, binding.Macro))
                 return taken[gesture] is { } other
-                    ? AppStrings.T($"{gesture} назначено двум макросам: «{other}» и «{binding.Macro}».",
-                        $"{gesture} is assigned to two macros: “{other}” and “{binding.Macro}”.")
+                    ? SharedMacroKey(gesture, other, binding.Macro)
                     : AppStrings.T($"{gesture} уже используется для запуска или выбора режима.",
                         $"{gesture} already starts the app or selects a mode.");
             if (gesture.IsMouse || known.Contains(gesture.ToString()) || !IsHandleCreated) continue;
@@ -137,6 +147,31 @@ internal sealed partial class MainForm
         }
         return null;
     }
+
+    /// <summary>
+    /// A macro that is switched back on may find its key taken by another macro or by the app, and a new app shortcut may
+    /// be the key of a macro. Only clashes brought in by this change are reported: older ones must not block other settings.
+    /// </summary>
+    private string? CheckMacroKeys(HotkeySettings settings, IReadOnlyCollection<string> disabled)
+    {
+        var current = UserHotkeys(_hotkeys).Select(item => item.Gesture).ToHashSet();
+        var next = UserHotkeys(settings).Select(item => item.Gesture).ToHashSet();
+        var owners = new Dictionary<HotkeyGesture, string>();
+        foreach (var (gesture, binding) in UsableBindings(disabled))
+        {
+            var switchedOn = !_macroLibrary.IsEnabled(binding.Macro);
+            if (next.Contains(gesture) && (switchedOn || !current.Contains(gesture)))
+                return AppStrings.T($"{gesture} уже запускает макрос «{binding.Macro}».",
+                    $"{gesture} already starts the macro “{binding.Macro}”.");
+            if (owners.TryAdd(gesture, binding.Macro)) continue;
+            if (switchedOn || !_macroLibrary.IsEnabled(owners[gesture])) return SharedMacroKey(gesture, owners[gesture], binding.Macro);
+        }
+        return null;
+    }
+
+    private static string SharedMacroKey(HotkeyGesture gesture, string first, string second) => AppStrings.T(
+        $"{gesture} назначено двум макросам: «{first}» и «{second}».",
+        $"{gesture} is assigned to two macros: “{first}” and “{second}”.");
 
     private IEnumerable<MacroProgram> ProgramsOf(string name)
     {

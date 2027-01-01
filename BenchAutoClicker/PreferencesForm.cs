@@ -7,7 +7,8 @@ internal enum PreferencesAction
     Uninstall
 }
 
-internal sealed record AppPreferences(string Language, bool LaunchAtLogin, bool TrayMode, HotkeySettings? Hotkeys = null);
+internal sealed record AppPreferences(string Language, bool LaunchAtLogin, bool TrayMode, HotkeySettings? Hotkeys = null,
+    IReadOnlyCollection<string>? DisabledMacros = null);
 
 internal sealed class PreferencesForm : BufferedForm
 {
@@ -17,20 +18,28 @@ internal sealed class PreferencesForm : BufferedForm
     private readonly RoundedButton _applyButton;
     private readonly HotkeyBox[] _hotkeyBoxes;
     private readonly Label _error;
-    private readonly Func<HotkeySettings, string?>? _validateHotkeys;
+    private readonly List<(string Name, ToggleSwitch Enabled)> _macros = [];
+    private readonly BufferedPanel _macroList = new() { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty, BackColor = Theme.Card };
+    private readonly ToolTip _toolTip = new();
+    private readonly Func<AppPreferences, string?>? _validate;
 
     public AppPreferences Result { get; private set; }
     public PreferencesAction RequestedAction { get; private set; }
 
-    public PreferencesForm(AppPreferences preferences, Func<HotkeySettings, string?>? validateHotkeys = null)
+    /// <param name="macros">Every macro of the library with its own shortcut (or an empty string).</param>
+    public PreferencesForm(AppPreferences preferences, Func<AppPreferences, string?>? validate = null,
+        IReadOnlyList<(string Name, string Hotkey)>? macros = null)
     {
         SuspendLayout();
         Result = preferences;
-        _validateHotkeys = validateHotkeys;
+        _validate = validate;
         Text = AppStrings.T("Настройки приложения", "Application settings");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(520, 668);
+        // The macros get a column of their own: the window is already as tall as a 1080p screen at 150% allows.
+        const int macroColumn = 288;
+        var columns = macros is { Count: > 0 } ? 2 : 1;
+        ClientSize = new Size(columns == 2 ? 520 + macroColumn : 520, 632);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -44,10 +53,11 @@ internal sealed class PreferencesForm : BufferedForm
         var layout = new BufferedTableLayoutPanel
         {
             Dock = DockStyle.Fill, Padding = new Padding(16), Margin = Padding.Empty,
-            ColumnCount = 1, RowCount = 8, BackColor = Theme.Window
+            ColumnCount = columns, RowCount = 7, BackColor = Theme.Window
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        foreach (var height in new[] { 28F, 60F, 100F, 270F, 58F, 30F, 36F })
+        if (columns == 2) layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, macroColumn));
+        foreach (var height in new[] { 28F, 60F, 100F, 270F, 58F, 30F })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(layout);
@@ -170,10 +180,20 @@ internal sealed class PreferencesForm : BufferedForm
             "Тема и цвет акцента автоматически подстраиваются под Windows.",
             "Theme and accent color automatically follow Windows."), 8F, FontStyle.Regular, Theme.Muted);
         themeText.Dock = DockStyle.Fill;
-        layout.Controls.Add(themeText, 0, 5);
         _error = Label(string.Empty, 8F, FontStyle.Regular, Theme.Red);
         _error.Dock = DockStyle.Fill;
-        layout.Controls.Add(_error, 0, 6);
+        _error.Visible = false;
+        // An error takes the place of the note.
+        _error.TextChanged += (_, _) =>
+        {
+            var hasError = _error.Text.Length > 0;
+            _error.Visible = hasError;
+            themeText.Visible = !hasError;
+        };
+        var notes = new BufferedPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Window };
+        notes.Controls.Add(themeText);
+        notes.Controls.Add(_error);
+        layout.Controls.Add(notes, 0, 5);
 
         var maintenance = Card();
         maintenance.Padding = new Padding(12, 8, 12, 8);
@@ -202,6 +222,13 @@ internal sealed class PreferencesForm : BufferedForm
         maintenanceLayout.Controls.Add(uninstall, 2, 0);
         maintenance.Controls.Add(maintenanceLayout);
         layout.Controls.Add(maintenance, 0, 4);
+
+        if (columns == 2)
+        {
+            var macroCard = MacroCard(macros!, preferences.DisabledMacros ?? []);
+            layout.Controls.Add(macroCard, 1, 1);
+            layout.SetRowSpan(macroCard, 4);
+        }
 
         foreach (var box in _hotkeyBoxes)
         {
@@ -244,7 +271,8 @@ internal sealed class PreferencesForm : BufferedForm
         _applyButton.Click += (_, _) => Apply();
         actions.Controls.Add(cancel, 0, 0);
         actions.Controls.Add(_applyButton, 1, 0);
-        layout.Controls.Add(actions, 0, 7);
+        layout.Controls.Add(actions, 0, 6);
+        foreach (var wide in new Control[] { title, notes, actions }) layout.SetColumnSpan(wide, columns);
         AcceptButton = _applyButton;
         CancelButton = cancel;
         RefreshAppearance();
@@ -275,14 +303,15 @@ internal sealed class PreferencesForm : BufferedForm
             _error.Text = error;
             return;
         }
-        var registrationError = _validateHotkeys?.Invoke(hotkeys);
-        if (!string.IsNullOrEmpty(registrationError))
+        var result = new AppPreferences(_language.SelectedIndex switch { 1 => "en", 2 => "ru", _ => "system" },
+            _startup.Checked, _tray.Checked, hotkeys,
+            _macros.Count == 0 ? null : _macros.Where(macro => !macro.Enabled.Checked).Select(macro => macro.Name).ToArray());
+        if (_validate?.Invoke(result) is { Length: > 0 } problem)
         {
-            _error.Text = registrationError;
+            _error.Text = problem;
             return;
         }
-        Result = new AppPreferences(_language.SelectedIndex switch { 1 => "en", 2 => "ru", _ => "system" },
-            _startup.Checked, _tray.Checked, hotkeys);
+        Result = result;
         DialogResult = DialogResult.OK;
         Close();
     }
@@ -295,6 +324,7 @@ internal sealed class PreferencesForm : BufferedForm
         _applyButton.BorderColor = Theme.Accent;
         _applyButton.ForeColor = Theme.OnAccent;
         if (IsHandleCreated) NativeInterop.ApplyWindowFrame(Handle, Theme.IsDark && !Theme.HighContrast);
+        if (_macroList.IsHandleCreated) Theme.ApplyScrollBars(_macroList);
         Invalidate(true);
     }
 
@@ -302,6 +332,67 @@ internal sealed class PreferencesForm : BufferedForm
     {
         base.OnHandleCreated(e);
         NativeInterop.ApplyWindowFrame(Handle, Theme.IsDark && !Theme.HighContrast);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _toolTip.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private CardPanel MacroCard(IReadOnlyList<(string Name, string Hotkey)> macros, IReadOnlyCollection<string> disabled)
+    {
+        var card = Card();
+        card.Margin = new Padding(12, 0, 0, 8);
+        var layout = Grid(1, 3);
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var title = Label(AppStrings.T("Макросы", "Macros"), 10F, FontStyle.Bold, Theme.Text);
+        title.Dock = DockStyle.Fill;
+        var hint = Label(AppStrings.T(
+            "Отключите то, что сейчас не нужно: макрос не запускается и освобождает клавишу, но не удаляется.",
+            "Turn off what you do not need now: the macro cannot start and frees its key, but is not deleted."),
+            7.7F, FontStyle.Regular, Theme.Muted);
+        hint.Dock = DockStyle.Fill;
+        hint.TextAlign = ContentAlignment.TopLeft;
+        _macroList.HandleCreated += (_, _) => Theme.ApplyScrollBars(_macroList);
+        foreach (var (name, hotkey) in macros)
+        {
+            var enabled = new ToggleSwitch
+            {
+                Text = name, Checked = !disabled.Contains(name, StringComparer.OrdinalIgnoreCase),
+                BackColor = Theme.Card, Dock = DockStyle.Fill, Margin = Padding.Empty
+            };
+            enabled.ForeColor = enabled.Checked ? Theme.Text : Theme.Muted;
+            enabled.CheckedChanged += (_, _) =>
+            {
+                enabled.ForeColor = enabled.Checked ? Theme.Text : Theme.Muted;
+                ValidateCurrentHotkeys(); // Clears a message about the previous choice.
+            };
+            _toolTip.SetToolTip(enabled, name);
+            var key = Label(hotkey, 8F, FontStyle.Regular, Theme.Muted);
+            key.Dock = DockStyle.Fill;
+            key.AutoSize = true; // The name takes the rest of the row.
+            key.TextAlign = ContentAlignment.MiddleRight;
+            var row = Grid(2, 1);
+            row.Dock = DockStyle.Top;
+            row.Height = 34;
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            row.Controls.Add(enabled, 0, 0);
+            row.Controls.Add(key, 1, 0);
+            _macros.Add((name, enabled));
+            _macroList.Controls.Add(row);
+            row.BringToFront(); // Docked rows stack in creation order.
+        }
+        layout.Controls.Add(title, 0, 0);
+        layout.Controls.Add(hint, 0, 1);
+        layout.Controls.Add(_macroList, 0, 2);
+        card.Controls.Add(layout);
+        return card;
     }
 
     private static BufferedTableLayoutPanel Grid(int columns, int rows, Color? background = null) => new()

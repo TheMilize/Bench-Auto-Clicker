@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace BenchAutoClicker;
 
-internal sealed record UpdateInfo(Version Version, string Tag, string AssetUrl, long AssetSize, string Notes, string PageUrl);
+/// <param name="Sha256">The checksum GitHub calculated when the file was uploaded, in hexadecimal; empty when it gave none.</param>
+internal sealed record UpdateInfo(Version Version, string Tag, string AssetUrl, long AssetSize, string Notes, string PageUrl, string Sha256);
 
 /// <summary>Updates the single-file executable from the project's GitHub releases.</summary>
 internal static class AppUpdater
@@ -63,6 +65,7 @@ internal static class AppUpdater
         if (release.TryGetProperty("draft", out var draft) && draft.GetBoolean()) return null;
         string? url = null;
         long size = 0;
+        var sum = string.Empty;
         if (release.TryGetProperty("assets", out var assets))
         {
             foreach (var asset in assets.EnumerateArray())
@@ -73,13 +76,23 @@ internal static class AppUpdater
                 if (url is not null && !preferred) continue;
                 url = asset.GetProperty("browser_download_url").GetString();
                 size = asset.GetProperty("size").GetInt64();
+                sum = asset.TryGetProperty("digest", out var digest) ? Sha256Of(digest.GetString()) : string.Empty;
                 if (preferred) break;
             }
         }
         if (url is null) return null;
         var notes = release.TryGetProperty("body", out var body) ? body.GetString() ?? string.Empty : string.Empty;
         var page = release.TryGetProperty("html_url", out var html) ? html.GetString() ?? ReleasesPage : ReleasesPage;
-        return new UpdateInfo(version, tag, url, size, notes, page);
+        return new UpdateInfo(version, tag, url, size, notes, page, sum);
+    }
+
+    /// <summary>The checksum from “sha256:…”; empty for anything else.</summary>
+    private static string Sha256Of(string? digest)
+    {
+        const string prefix = "sha256:";
+        if (digest is null || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return string.Empty;
+        var sum = digest[prefix.Length..];
+        return sum.Length == SHA256.HashSizeInBytes * 2 && sum.All(char.IsAsciiHexDigit) ? sum : string.Empty;
     }
 
     internal static bool TryParseVersion(string tag, out Version version)
@@ -99,6 +112,10 @@ internal static class AppUpdater
     /// <summary>Downloads and verifies the new executable. Returns its local path.</summary>
     public static async Task<string> DownloadAsync(UpdateInfo update, IProgress<double> progress, CancellationToken token)
     {
+        if (update.Sha256.Length == 0)
+            throw new InvalidOperationException(AppStrings.T(
+                "GitHub не сообщил контрольную сумму этого файла, проверить его нельзя. Скачайте новую версию со страницы релизов.",
+                "GitHub gave no checksum for this file, so it cannot be verified. Download the new version from the releases page."));
         Directory.CreateDirectory(UpdateDirectory);
         var target = Path.Combine(UpdateDirectory, $"BenchAutoClicker-{update.Version}.exe");
         var partial = target + ".part";
@@ -120,18 +137,32 @@ internal static class AppUpdater
             }
         }
 
-        Verify(partial, update);
+        try
+        {
+            await VerifyAsync(partial, update, token);
+        }
+        catch
+        {
+            TryDelete(partial);
+            throw;
+        }
         File.Move(partial, target, overwrite: true);
         return target;
     }
 
-    private static void Verify(string path, UpdateInfo update)
+    private static async Task VerifyAsync(string path, UpdateInfo update, CancellationToken token)
     {
         var file = new FileInfo(path);
         if (update.AssetSize > 0 && file.Length != update.AssetSize)
             throw new InvalidOperationException(AppStrings.T("Файл обновления загрузился не полностью.", "The update did not download completely."));
-        using (var stream = file.OpenRead())
+        await using (var stream = file.OpenRead())
         {
+            var sum = Convert.ToHexString(await SHA256.HashDataAsync(stream, token));
+            if (!sum.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(AppStrings.T(
+                    "Контрольная сумма не совпала: файл повреждён или подменён по дороге. Обновление отменено.",
+                    "The checksum does not match: the file was damaged or replaced on its way. The update was cancelled."));
+            stream.Position = 0;
             if (stream.ReadByte() != 'M' || stream.ReadByte() != 'Z')
                 throw new InvalidOperationException(AppStrings.T("Загруженный файл не является программой.", "The downloaded file is not a program."));
         }
