@@ -139,9 +139,10 @@ public static class MacroRecordingCompiler
                     if (!heldButtons.Remove(current.Button, out var down)) break;
                     if (!options.IncludeMoves && !output.Relative && !current.Locked && current.Position != down.Position)
                     {
-                        var duration = Math.Clamp(current.Time - down.Time, 50, 5000);
-                        output.Line(current.Time, current.Time,
-                            $"move {current.Position.X} {current.Position.Y} {duration}");
+                        // The move itself fills the time since the last line; a pause before it would double the drag.
+                        var start = Math.Max(down.Time, output.End);
+                        var duration = Math.Clamp(current.Time - start, 50, 60_000);
+                        output.Line(start, current.Time, $"move {current.Position.X} {current.Position.Y} {duration}");
                     }
                     output.Line(current.Time, current.Time, $"mup {ButtonName(current.Button)}{output.At(current)}", exact: true);
                     break;
@@ -357,7 +358,7 @@ public static class MacroRecordingCompiler
         {
             var candidate = events[index];
             if (candidate.Kind == RecordedKind.ButtonUp && candidate.Button == button) return index;
-            if (candidate.Kind != RecordedKind.Move) return -1;
+            if (candidate.Kind is not (RecordedKind.Move or RecordedKind.RawMove)) return -1;
         }
         return -1;
     }
@@ -366,7 +367,16 @@ public static class MacroRecordingCompiler
     {
         var down = events[downIndex];
         var up = events[upIndex];
-        return up.Time - down.Time < ClickMilliseconds && Distance(down.Position, up.Position) <= ClickSlop;
+        if (up.Time - down.Time >= ClickMilliseconds || Distance(down.Position, up.Position) > ClickSlop) return false;
+        // In a game the cursor stands still while the camera turns: that motion must not be folded into a click.
+        double x = 0, y = 0;
+        for (var index = downIndex + 1; index < upIndex; index++)
+        {
+            if (events[index].Kind != RecordedKind.RawMove) continue;
+            x += events[index].Position.X;
+            y += events[index].Position.Y;
+        }
+        return Math.Sqrt(x * x + y * y) < LockedMinimumMotion;
     }
 
     private static List<RecordedEvent> Normalize(IReadOnlyList<RecordedEvent> rawEvents, RecordingOptions options)
@@ -470,6 +480,9 @@ public static class MacroRecordingCompiler
         private long? _lastEnd;
         private int _lastClickIndex = -1;
         private RecordedEvent _lastClick;
+
+        /// <summary>When the last written line ended.</summary>
+        public long End => _lastEnd ?? 0;
 
         /// <summary>The cursor is locked (relative moves): buttons and wheel act where it is, without coordinates.</summary>
         public bool Relative { get; set; }

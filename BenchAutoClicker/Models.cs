@@ -87,6 +87,8 @@ public sealed class UserPreferences
     public string BurstHotkey { get; set; } = "Ctrl+Shift+3";
     public string MacroHotkey { get; set; } = "Ctrl+Shift+4";
     public List<MacroBinding>? MacroBindings { get; set; } = [];
+    /// <summary>Macros switched off in settings; their files and shortcuts are kept.</summary>
+    public List<string>? DisabledMacros { get; set; } = [];
     public string? SelectedMacro { get; set; }
     public int MacroRepeat { get; set; } = 1;
     public int MacroSpeedPercent { get; set; } = 100;

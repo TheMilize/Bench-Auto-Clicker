@@ -77,11 +77,20 @@ internal static class MacroHelp
           Кнопка «Клавиши» — своя клавиша и число повторов для каждого макроса:
           запускает его в любом окне, повторное нажатие останавливает,
           клавиша другого макроса переключает на него.
+          Ненужный сейчас макрос отключается там же или в настройках:
+          он не запускается и освобождает клавишу, но остаётся
+          в библиотеке, и call по-прежнему его выполняет.
+          Запускать и отключать макросы можно и из значка в трее.
           Если до конца остались только движения мыши и паузы, а вы двинули
           мышью, макрос сразу завершается.
           Лимиты кликов и времени из «Настроек сессии» тоже действуют.
           При остановке все зажатые клавиши и кнопки отпускаются.
           Ввод в окна Bench Auto Clicker блокируется.
+
+        ОТМЕНА И ИМЕНА
+          Ctrl+Z отменяет любую правку, в том числе удаление шагов,
+          Ctrl+Y возвращает её. История хранится до закрытия редактора.
+          При переименовании макроса call в других макросах исправляется сам.
 
         КОПИРОВАНИЕ И ВСТАВКА
           В «Шагах» выделите шаги (Shift/Ctrl+щелчок, Ctrl+A — все),
@@ -175,11 +184,20 @@ internal static class MacroHelp
           The Keys button gives each macro its own shortcut and repeat count:
           it starts the macro in any window, pressing it again stops it,
           another macro's key switches to that macro.
+          Turn off a macro you do not need now there or in Settings:
+          it cannot start and frees its key, but stays in the library,
+          and call still runs it.
+          The tray icon can also start macros and turn them off.
           If only mouse moves and pauses are left and you move the mouse,
           the macro ends at once.
           Click and time limits from Session settings also apply.
           Stopping releases every held key and button.
           Input aimed at Bench Auto Clicker windows is blocked.
+
+        UNDO AND NAMES
+          Ctrl+Z undoes any change, deleted steps included, and Ctrl+Y
+          repeats it. The history is kept until the editor is closed.
+          Renaming a macro updates call in the other macros.
 
         COPY AND PASTE
           In Steps, select steps (Shift/Ctrl+click, Ctrl+A for all),

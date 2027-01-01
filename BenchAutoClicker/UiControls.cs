@@ -101,7 +101,8 @@ internal sealed class InputSurface : Panel
     {
         base.OnLayout(eventArgs);
         var availableHeight = Math.Max(1, ClientSize.Height - Padding.Vertical);
-        var preferredHeight = Math.Min(availableHeight, Math.Max(LogicalToDeviceUnits(22), _input.PreferredSize.Height));
+        // A text box keeps the height of its font whatever it is given, so only that height can be centered.
+        var preferredHeight = Math.Min(availableHeight, Math.Max(_input is TextBox ? 1 : LogicalToDeviceUnits(22), _input.PreferredSize.Height));
         _input.SetBounds(
             Padding.Left,
             (ClientSize.Height - preferredHeight) / 2,
@@ -1021,6 +1022,58 @@ internal sealed class DarkMenuRenderer : ToolStripRenderer
         eventArgs.TextColor = eventArgs.Item.Selected ? Theme.AccentText : Theme.Text;
         base.OnRenderItemText(eventArgs);
     }
+
+    // The standard arrow is black, which is invisible on a dark menu.
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs eventArgs)
+    {
+        eventArgs.ArrowColor = eventArgs.Item is { Enabled: false } ? Theme.Subtle : Theme.Muted;
+        base.OnRenderArrow(eventArgs);
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs eventArgs)
+    {
+        var scale = (eventArgs.ToolStrip?.DeviceDpi ?? 96) / 96F;
+        var bounds = eventArgs.ImageRectangle;
+        var (x, y) = (bounds.Left + bounds.Width / 2F, bounds.Top + bounds.Height / 2F);
+        using var pen = new Pen(eventArgs.Item.Enabled ? Theme.AccentText : Theme.Subtle, 1.8F * scale)
+        {
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+        };
+        eventArgs.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        eventArgs.Graphics.DrawLines(pen, new PointF[]
+        {
+            new(x - 4.5F * scale, y), new(x - 1.3F * scale, y + 3.2F * scale), new(x + 4.5F * scale, y - 3.2F * scale)
+        });
+    }
+}
+
+/// <summary>A list that draws its rows. Their height is in device pixels, and Windows Forms does not scale it.</summary>
+internal class RowListBox : ListBox
+{
+    private readonly int _rowHeight;
+
+    public RowListBox(int rowHeight)
+    {
+        _rowHeight = rowHeight;
+        DrawMode = DrawMode.OwnerDrawFixed;
+        ItemHeight = rowHeight;
+        IntegralHeight = false;
+        BorderStyle = BorderStyle.None;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        FitRows();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        FitRows();
+    }
+
+    private void FitRows() => ItemHeight = Math.Min(255, LogicalToDeviceUnits(_rowHeight));
 }
 
 internal sealed class ToggleSwitch : CheckBox
@@ -1102,23 +1155,8 @@ internal sealed class ToggleSwitch : CheckBox
         var trackWidth = LogicalToDeviceUnits(32);
         var trackHeight = LogicalToDeviceUnits(18);
         var track = new Rectangle(0, (Height - trackHeight) / 2, trackWidth, trackHeight);
-        using var trackPath = CardPanel.RoundedRectangle(track, trackHeight / 2);
         var enabled = Enabled;
-        var trackColor = !enabled ? Theme.Hairline : Theme.Blend(
-            _hovered ? Theme.Subtle : Theme.Border,
-            Theme.AccentDeep,
-            _progress);
-        using var trackBrush = new SolidBrush(trackColor);
-        using var trackBorder = new Pen(Checked && enabled ? Theme.AccentDeep : Theme.Border);
-        eventArgs.Graphics.FillPath(trackBrush, trackPath);
-        eventArgs.Graphics.DrawPath(trackBorder, trackPath);
-
-        var knobSize = trackHeight - LogicalToDeviceUnits(4);
-        var knobLeft = track.Left + LogicalToDeviceUnits(2) +
-            (int)Math.Round((track.Width - knobSize - LogicalToDeviceUnits(4)) * _progress);
-        var knob = new Rectangle(knobLeft, track.Top + LogicalToDeviceUnits(2), knobSize, knobSize);
-        using var knobBrush = new SolidBrush(enabled ? Theme.Text : Theme.Subtle);
-        eventArgs.Graphics.FillEllipse(knobBrush, knob);
+        DrawTrack(this, eventArgs.Graphics, track, Checked, _progress, enabled, _hovered);
 
         var textLeft = track.Right + LogicalToDeviceUnits(7);
         TextRenderer.DrawText(
@@ -1138,6 +1176,27 @@ internal sealed class ToggleSwitch : CheckBox
                 trackHeight / 2 + LogicalToDeviceUnits(2));
             eventArgs.Graphics.DrawPath(focus, focusPath);
         }
+    }
+
+    /// <param name="progress">Where the knob is on its way from off (0) to on (1).</param>
+    internal static void DrawTrack(Control owner, Graphics graphics, Rectangle track, bool isOn, float progress, bool enabled, bool hovered)
+    {
+        using var trackPath = CardPanel.RoundedRectangle(track, track.Height / 2);
+        var trackColor = !enabled ? Theme.Hairline : Theme.Blend(
+            hovered ? Theme.Subtle : Theme.Border,
+            Theme.AccentDeep,
+            progress);
+        using var trackBrush = new SolidBrush(trackColor);
+        using var trackBorder = new Pen(isOn && enabled ? Theme.AccentDeep : Theme.Border);
+        graphics.FillPath(trackBrush, trackPath);
+        graphics.DrawPath(trackBorder, trackPath);
+
+        var knobSize = track.Height - owner.LogicalToDeviceUnits(4);
+        var knobLeft = track.Left + owner.LogicalToDeviceUnits(2) +
+            (int)Math.Round((track.Width - knobSize - owner.LogicalToDeviceUnits(4)) * progress);
+        var knob = new Rectangle(knobLeft, track.Top + owner.LogicalToDeviceUnits(2), knobSize, knobSize);
+        using var knobBrush = new SolidBrush(enabled ? Theme.Text : Theme.Subtle);
+        graphics.FillEllipse(knobBrush, knob);
     }
 
     protected override void Dispose(bool disposing)
@@ -1406,7 +1465,7 @@ internal class RoundedButton : Button
         {
             var textWidth = Math.Min(textRectangle.Width - iconWidth - iconGap, measuredText);
             var groupLeft = textRectangle.Left + Math.Max(0, (textRectangle.Width - textWidth - iconWidth - iconGap) / 2);
-            using var glyphFont = new Font("Segoe MDL2 Assets", 11F);
+            using var glyphFont = Theme.DrawingFont(this, "Segoe MDL2 Assets", 11F);
             TextRenderer.DrawText(graphics, IconGlyph, glyphFont,
                 new Rectangle(groupLeft, textRectangle.Top, iconWidth, textRectangle.Height),
                 Enabled ? Selected ? Theme.AccentText : Theme.Muted : Theme.Subtle,
@@ -1495,7 +1554,7 @@ internal sealed class PrimaryButton : RoundedButton
                 });
         }
 
-        using var badgeFont = new Font("Segoe UI", 7F, FontStyle.Bold);
+        using var badgeFont = Theme.DrawingFont(this, "Segoe UI", 7F, FontStyle.Bold);
         var naturalBadgeWidth = Math.Max(LogicalToDeviceUnits(28), TextRenderer.MeasureText(
             graphics, HotKeyHint, badgeFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + LogicalToDeviceUnits(10));
         var labelWidth = TextRenderer.MeasureText(graphics, Text, Font, Size.Empty,

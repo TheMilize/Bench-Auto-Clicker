@@ -111,6 +111,28 @@ internal static class Theme
         root.Invalidate(true);
     }
 
+    /// <summary>Native scroll bars in the colors of the theme. The controls must already have their windows.</summary>
+    public static void ApplyScrollBars(params Control[] controls)
+    {
+        var style = IsDark && !HighContrast ? "DarkMode_Explorer" : null;
+        foreach (var control in controls) _ = SetWindowTheme(control.Handle, style, null);
+    }
+
+    private static readonly float s_mainMonitorDpi = ReadMainMonitorDpi();
+
+    /// <summary>
+    /// A font for drawing by hand. Windows Forms fits only the fonts of controls to their monitor: a new font
+    /// has the scale of the main one and looks too large or too small on a monitor with another scale.
+    /// </summary>
+    public static Font DrawingFont(Control control, string family, float size, FontStyle style = FontStyle.Regular) =>
+        new(family, size * control.DeviceDpi / s_mainMonitorDpi, style);
+
+    private static float ReadMainMonitorDpi()
+    {
+        using var screen = Graphics.FromHwnd(IntPtr.Zero);
+        return screen.DpiY;
+    }
+
     private static void ApplyCore(Control root)
     {
         if (root.IsDisposed)
@@ -283,6 +305,9 @@ internal static class Theme
             (int)Math.Round(from.G + (to.G - from.G) * progress),
             (int)Math.Round(from.B + (to.B - from.B) * progress));
     }
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr window, string? subApplication, string? idList);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetColorizationColor(out uint colorizationColor, [MarshalAs(UnmanagedType.Bool)] out bool opaqueBlend);

@@ -203,7 +203,7 @@ internal sealed class HotkeyBox : Control
         TextRenderer.DrawText(e.Graphics, text, Font, textRectangle,
             Enabled ? IsCapturing ? Theme.AccentText : Value.Length > 0 ? Theme.Text : Theme.Muted : Theme.Muted,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        using var iconFont = new Font("Segoe MDL2 Assets", 10F);
+        using var iconFont = Theme.DrawingFont(this, "Segoe MDL2 Assets", 10F);
         TextRenderer.DrawText(e.Graphics, "\uE765", iconFont,
             new Rectangle(Math.Max(0, Width - LogicalToDeviceUnits(32)), 0, LogicalToDeviceUnits(20), Height),
             IsCapturing ? Theme.AccentText : Theme.Muted,
