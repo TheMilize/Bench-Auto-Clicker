@@ -13,6 +13,10 @@ An auto clicker with macros for Windows 10/11 x64. One file: nothing to install,
 
 **[Download the latest version](https://github.com/TheMilize/Bench-Auto-Clicker/releases/latest)** · [All versions and changes](https://github.com/TheMilize/Bench-Auto-Clicker/releases)
 
+<p align="center">
+  <img src="docs/images/main-en.png" alt="Main window in Speed mode" width="640">
+</p>
+
 ## Modes
 
 - **Speed** — a steady rate from 0.2 to 50 clicks per second.
@@ -69,6 +73,10 @@ Both options are in the settings and are off by default.
 ## Macros
 
 Choose **Macros** and press **● Record**: in 3 seconds the app starts recording your keys, clicks and scrolling, and **F8** stops it. Save the macro, close the editor and press **F6** to play it.
+
+<p align="center">
+  <img src="docs/images/editor-en.png" alt="Macro editor with a list of steps" width="640">
+</p>
 
 - **Editor** — a macro is a list of steps that you can change, move and copy; **Ctrl+Z** undoes any change. It can also be written as text, with loops, conditions and calls to other macros.
 - **Keys** — every macro can have its own key or mouse button and its own number of repeats.
@@ -201,6 +209,10 @@ The first command checks the logic with simulated input and never clicks on the 
 
 **[Скачать последнюю версию](https://github.com/TheMilize/Bench-Auto-Clicker/releases/latest)** · [Все версии и изменения](https://github.com/TheMilize/Bench-Auto-Clicker/releases)
 
+<p align="center">
+  <img src="docs/images/main-ru.png" alt="Главное окно в режиме «Скорость»" width="640">
+</p>
+
 ## Режимы
 
 - **Скорость** — постоянный темп от 0,2 до 50 кликов в секунду.
@@ -257,6 +269,10 @@ The first command checks the logic with simulated input and never clicks on the 
 ## Макросы
 
 Выберите режим **Макросы** и нажмите **● Запись**: через 3 секунды программа начнёт записывать клавиши, клики и прокрутку, **F8** остановит запись. Сохраните макрос, закройте редактор и нажмите **F6**, чтобы его выполнить.
+
+<p align="center">
+  <img src="docs/images/editor-ru.png" alt="Редактор макросов со списком шагов" width="640">
+</p>
 
 - **Редактор** — макрос показан списком шагов: их можно менять, переставлять и копировать, **Ctrl+Z** отменяет любую правку. Макрос можно писать и текстом: с циклами, условиями и вызовом других макросов.
 - **Клавиши** — у каждого макроса может быть своя клавиша или кнопка мыши и своё число повторов.
