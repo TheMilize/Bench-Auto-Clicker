@@ -110,6 +110,16 @@ public static class MacroKeys
         _ => vk
     };
 
+    /// <summary>A modifier without its side: shortcuts react to the left and the right one alike.</summary>
+    public static ushort AnySide(ushort vk) => vk switch
+    {
+        0xA0 or 0xA1 => Shift,
+        0xA2 or 0xA3 => Control,
+        0xA4 or 0xA5 => Alt,
+        0x5C => Win,
+        _ => vk
+    };
+
     public static bool TryParse(string? name, out ushort vk)
     {
         vk = 0;

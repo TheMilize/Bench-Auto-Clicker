@@ -1,65 +1,82 @@
 <p align="center">
-  <img src="BenchAutoClicker/Assets/bench-auto-clicker-icon.png" alt="Bench Auto Clicker" width="112" height="112">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="BenchAutoClicker/Assets/bench-auto-clicker-icon-on-light.svg">
+    <img src="BenchAutoClicker/Assets/bench-auto-clicker-icon.png" alt="Bench Auto Clicker" width="112" height="112">
+  </picture>
 </p>
 
 # Bench Auto Clicker
 
-Bench Auto Clicker is a self-contained, multi-mode auto clicker for Windows 10/11. The interface follows the Windows display language (English or Russian; English fallback) and can be changed in Settings.
+**English** · [Русский](#bench-auto-clicker-ru)
 
-Version 2.1 adds a transparent mouse logo, Windows light/dark and accent-color integration, language selection, optional launch at sign-in, and a notification-area mini menu. Version 2.1.2 composes the interface as one frame and keeps mode views mounted to prevent partially painted controls during loading and switching.
+An auto clicker with macros for Windows 10/11 x64. One file: nothing to install, no administrator rights needed. The interface is in English and Russian.
 
-Version 2.2 adds a mouse-and-repeat logo and customizable global start/stop and mode shortcuts. Settings detects duplicate, reserved, and occupied combinations before applying them.
-
-Version 2.2.2 reduces idle display activity, preserves unfinished numeric edits during autosave, and compensates click processing time inside bursts. Concurrent shutdown requests now wait for the worker to finish.
-
-Version 2.3 adds **macros**: record or write long keyboard-and-mouse scripts with shortcuts, typed text, smooth moves, drags, scrolling, nested loops, pixel-color and window conditions, waits with timeouts, random pauses and calls to other macros. See [Macros](#macros).
-
-Version 2.4 adds [sharing macros](#share-and-add-macros), [built-in updates and uninstall](#updates-and-uninstall).
-
-Version 2.5 adds a [visual step editor](#steps-view) and more accurate recording: key and mouse holds keep their real length.
-
-Version 2.0 introduces a graphite/cyan interface, draggable numeric tracks, hold-to-repeat steppers, quick presets for every mode, physical-click and duration limits, live session metrics, and automatic settings saves. Enter `0` in a limit field to run without that limit (displayed as `∞`). A double-click counts as two clicks; an odd limit stops before the next double-click would exceed it.
+**[Download the latest version](https://github.com/TheMilize/Bench-Auto-Clicker/releases/latest)** · [All versions and changes](https://github.com/TheMilize/Bench-Auto-Clicker/releases)
 
 ## Modes
 
-- **Speed** — steady rate from 0.2 to 50 clicks per second.
-- **Random interval** — one click after a random pause. Default range is 1 to 15 seconds.
-- **Burst** — several fast clicks in a row, then a configurable pause.
-- **Macros** — plays a recorded or hand-written script a set number of times (0 = endless), with a speed multiplier and optional random wait variation.
+- **Speed** — a steady rate from 0.2 to 50 clicks per second.
+- **Random** — one click after a random pause, from 1 to 15 seconds by default.
+- **Burst** — several fast clicks in a row, then a pause.
+- **Macros** — plays a recorded or written script: keys, text, clicks, mouse movement.
 
-In every click mode you can choose the mouse button, click at the current cursor position or a saved point, add a small random position jitter, and set a delay before start.
-
-The UI automatically switches between wide, compact, and phone-style layouts. Each layout has a safe minimum height: the selected mode, common settings, and start button always stay visible in the window with no hidden controls or scrolling.
+For clicks you choose the mouse button, the place (the cursor or a saved point), a small random offset, the delay before the start, and limits by clicks and time (`0` means no limit; a double-click counts as two).
 
 ## Quick start
 
-1. Run `BenchAutoClicker.exe` from the `release\windows-x64` folder.
-2. Choose a mode and configure options.
-3. To click at a specific spot, move the cursor there and press **F7**.
-4. Press **F6** to start. Press F6 again to stop.
+1. Run `BenchAutoClicker.exe` and choose a mode.
+2. To click at one spot, point at it and press **F7**.
+3. Press **F6** to start and **F6** again to stop.
 
-Open the gear button to select a language, enable **Launch at sign-in**, or enable **Tray mode**. These options are off by default except system language/theme detection. Startup opens the application only; clicking never starts automatically. Keep the executable in a permanent folder if you enable startup.
+| Key (in any window) | Action |
+|---|---|
+| **F6** | start or stop |
+| **F7** | save the cursor position for clicks |
+| **Ctrl + Shift + 1 / 2 / 3 / 4** | Speed / Random / Burst / Macros, while stopped |
+| **Ctrl + Shift + F6** | emergency stop |
 
-Version 2.2.1 registers a current-user Task Scheduler task that starts the app 15 seconds after sign-in, sets its working directory, and retries failed starts. Applying startup settings verifies the task and migrates the previous Run entry. Startup diagnostics are saved to `%LOCALAPPDATA%\BenchAutoClicker\startup.log`. Running `BenchAutoClicker.exe --repair-startup` repairs the registration for that executable.
+The start and mode keys can be changed in the settings (gear button).
 
-In tray mode the main window is hidden from the taskbar. Click the icon near the Windows clock for quick start/stop, mode selection, session status, and **Open settings**. Double-clicking the icon also opens the main window. Closing the main window returns it to the tray; choose **Exit** in the icon's right-click menu to stop the clicker and close the application. Windows controls whether notification icons appear directly beside the clock or inside the overflow area.
+<details>
+<summary>More about shortcuts and stopping</summary>
 
-Hotkeys work globally:
+- To change a shortcut, click its field in **Settings → Keyboard shortcuts** and press the new combination; Esc cancels. Opening the settings stops the session and turns the shortcuts off until the window is closed.
+- F7, the emergency stop and combinations with the Windows key are reserved.
+- If another program has taken `Ctrl + Shift + F6`, the emergency stop moves to `Ctrl + Shift + F12`; the sidebar shows the active key. Without an emergency key the clicker does not start.
+- Clicks on the Bench Auto Clicker window itself are skipped. The clicker stops when Windows is locked or the PC goes to sleep.
+- Windows does not let it click in programs that run with higher rights.
 
-- **F6** — start or stop;
-- **Ctrl + Shift + 1 / 2 / 3 / 4** — select Speed / Random / Burst / Macros while stopped;
-- **F7** — save the current cursor position;
-- **Ctrl + Shift + F6** — emergency stop.
+</details>
 
-Change the five start/mode shortcuts in **Settings → Keyboard shortcuts**: click a field and press the new combination. Escape cancels recording. Opening Settings stops the session and suspends shortcuts until the dialog closes. F7 and emergency-stop combinations remain reserved. Windows-key combinations are reserved for Windows.
+<details>
+<summary>Tray icon and launch at login</summary>
 
-If `Ctrl + Shift + F6` is already taken by another app, Bench Auto Clicker automatically tries the fallback `Ctrl + Shift + F12` and shows the active key in the sidebar. Start is blocked until an emergency stop hotkey is available.
+Both options are in the settings and are off by default.
 
-Clicks on the Bench Auto Clicker window itself are skipped automatically. The clicker also stops when the Windows session is locked or the PC goes to sleep. It does not require administrator rights and, per Windows rules, cannot click in windows running with higher privileges.
+**Menu next to the clock**
+
+- The main window leaves the taskbar. A click on the tray icon opens a small window with start/stop, the mode and the session status. In Macros mode it also lists the macros: click a name to start one, use the switch to turn it off or on.
+- The right-click menu does the same from any mode: **Run a macro** and **Enabled macros**. A macro started from the tray uses the delay, repeats and speed set in the main window.
+- A double-click opens the main window, and closing that window returns it to the tray. **Exit** in the right-click menu closes the app. Windows may keep the icon behind the **^** arrow.
+
+**Launch at login**
+
+- It only opens the app: clicking never starts by itself. Keep the exe in a permanent folder.
+- It is a Task Scheduler task of the current user that starts the app 15 seconds after sign-in and tries again if that fails. The log is `%LOCALAPPDATA%\BenchAutoClicker\startup.log`; `BenchAutoClicker.exe --repair-startup` registers the task again.
+
+</details>
 
 ## Macros
 
-Select **Macros**, then **Editor…** to manage the library or **● Record** to capture a new macro. Recording starts after a 3-second countdown and stops with **F8**. While the editor is open, **F8** pressed in any window starts recording at once (F8 during the countdown skips it); F8 in the main window opens the editor and starts recording. The editor stays visible and shows the time and the number of recorded events. Shortcuts (`key Ctrl+C`), long presses (`hold W 2s`), clicks, double-clicks, drags and scrolling are folded into readable commands, with real or compact pauses. Optionally record the mouse path. Input on Bench Auto Clicker windows and injected input are not recorded.
+Choose **Macros** and press **● Record**: in 3 seconds the app starts recording your keys, clicks and scrolling, and **F8** stops it. Save the macro, close the editor and press **F6** to play it.
+
+- **Editor** — a macro is a list of steps that you can change, move and copy; **Ctrl+Z** undoes any change. It can also be written as text, with loops, conditions and calls to other macros.
+- **Keys** — every macro can have its own key or mouse button and its own number of repeats.
+- **Turning off** — **Settings → Macros** switches off the macros you do not need now. They are not deleted.
+- **Sharing** — **Share…** in the editor saves a macro to one file, **Add** shows what is inside such a file before adding it.
+
+<details>
+<summary>Script example and commands</summary>
 
 ```text
 key Win+R
@@ -78,187 +95,286 @@ else
 end
 ```
 
-Commands: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`, `mdown`/`mup`, `move`/`moverel` (optional smooth duration), `wheel`/`hwheel`, `wait` (ms, `s`, `m`, `h`, or a `min..max` range), `repeat [N] … end`, `while [not] … end`, `if [not] … else … end`, `waitpixel`, `waitwindow`, `waituntil`, `focus`, `call`, `status`, `break`, `stop`. Conditions are `pixel X Y #RRGGBB [tolerance]` and `window "title text"`. The editor's **Help** lists every command and key name, **Insert** adds templates and can capture the cursor position or the color under the cursor, and errors are shown with their line number.
+| | Commands |
+|---|---|
+| Keyboard | `key`, `down` / `up`, `hold`, `type` |
+| Mouse | `click`, `dclick`, `rclick`, `mclick`, `mdown` / `mup`, `move`, `moverel`, `wheel`, `hwheel` |
+| Waiting | `wait` (ms, `s`, `m`, `h` or a range `200..400`), `waitpixel`, `waitwindow`, `waituntil` |
+| Loops and conditions | `repeat [N]`, `while [not]`, `if [not]` … `else`, each closed with `end`; `break`, `stop` |
+| Other | `focus`, `call`, `status` |
 
-**∞ Until F6** repeats the selected macro until the start/stop key is pressed again (same as repeats = 0); press it again to return to the previous count. F6 and the emergency stop work during playback. Stopping releases every held key and mouse button. Click and time limits apply to macros too. Key presses aimed at a Bench Auto Clicker window are skipped, and a macro that would press the start/stop or emergency shortcut is rejected before it starts. Macros are stored as `.bmacro` text files in `%LOCALAPPDATA%\BenchAutoClicker\Macros` .
+Conditions are `pixel X Y #RRGGBB [tolerance]` and `window "part of the title"`. **Help** in the editor explains every command and key name. **Insert** adds templates and can take the cursor position or the color under the cursor.
 
-### A key for every macro
+</details>
 
-**Keys** in Macros mode gives each macro its own global shortcut (a key, a combination, or the middle / side mouse buttons, pressed over the field; a letter or digit then does not type in other windows while the app is open) and its own repeat count (0 = until stopped). The key starts the macro at once in any window, without selecting it or waiting for the start delay. Pressing it again stops the macro, and another macro's key stops the current one and starts its own: one macro plays at a time. Start/stop and the emergency stop work as usual. Speed, pause variation and limits are shared by all macros. Renaming a macro keeps its key. A mouse button also keeps its usual action, such as Back in a browser. A macro that presses a key assigned to a macro is rejected before it starts.
+<details>
+<summary>Editor: steps, copying, undo</summary>
 
-Recordings often end with small mouse movements and pauses. If only those are left in the last run and you move the mouse, the macro ends at once and leaves the mouse to you. Clicks are held for 20 ms so games register them.
+- Double-click a step (or press Enter, F2, **✎ Edit**) to change it in a form: press the shortcut itself, take the position from the cursor, choose a mouse button. Steps with errors are red.
+- **Alt+↑ / ↓** move a step or a whole block, **Ctrl+D** duplicates it, **Delete** removes it, **+ Step** adds a command after the selected one.
+- Select several steps with Shift or Ctrl + click. **Ctrl+C**, **Ctrl+X** and **Ctrl+V** work within a macro and between macros. The clipboard holds plain text, so steps can also be sent in a chat.
+- **Ctrl+Z** undoes any change, deleted steps included; **Ctrl+Y** repeats it. Every macro has its own history until the editor is closed.
+- **Insert → Another macro from the library** adds a copy of its steps or a call, `call "Name"`, which follows later changes to that macro. Renaming a macro corrects its calls in the other macros.
+- **</> Text** shows the same macro as a script.
 
-### Steps view
+</details>
 
-The editor shows a macro as a list of steps: an icon per command type, a plain description ("Hold W — 1.5 s", "Click right — 10, 20"), block nesting and broken lines in red. **✎ Edit** (double-click, Enter, F2) opens a form with separate fields: press the shortcut itself, take a position from the cursor, choose a mouse button; the result is checked before it is saved. **↑ / ↓** (Alt+↑/↓) move a step or a whole block, **Copy** (Ctrl+D) duplicates it, **Delete** removes it, **+ Step** inserts a command after the selected one. **</> Text** switches to the script text; both views edit the same macro.
+<details>
+<summary>Keys, repeats and turning off</summary>
 
-Select several steps with Shift/Ctrl+click (Ctrl+A for all), then **Copy** (Ctrl+C), cut (Ctrl+X) and **Paste** (Ctrl+V) after the selected step, in the same or another macro; a selection that touches a block takes the whole block. The clipboard holds plain script text, so steps can also be pasted into the text view or a chat. To put one macro into the middle of another, right-click it in the library (or use **Insert → Another macro from the library**): **Insert its steps** embeds a copy you can change independently, **Insert a call** adds `call "Name"`, so later changes to that macro apply. **Copy the whole macro** puts the entire script on the clipboard.
+- A macro's key starts it at once in any window, without selecting it or waiting for the delay. Pressing the key again stops the macro, and the key of another macro switches to that one: one macro plays at a time.
+- It can be a key, a combination, or the middle or a side mouse button (press it over the field). While the app is open, an assigned letter or digit does not type in other windows; a mouse button keeps its usual action.
+- `0` repeats means until you stop it. **∞ Until F6** does the same for the macro selected in the main window. Speed, wait variation and limits are shared by all macros.
+- A macro that presses the start key, the emergency key or a key assigned to a macro does not start.
+- A macro that is off leaves the list in the main window and frees its key for other programs. It stays in the editor, marked **off**, and other macros can still `call` it. Two macros may share a key while one of them is off, so you can keep a set for each game.
 
-### Recording accuracy
+</details>
 
-Input is captured on a dedicated thread using the system timestamps of each event, so a busy window no longer stretches or cuts holds. A key held for 150 ms or more becomes `hold K <time>`, a mouse button held for 250 ms or more becomes `mdown`/`wait`/`mup`, and releases keep their exact timing even with compact pauses. A recorded mouse path keeps its shape and speed (simplified to the points that matter) and plays back smoothly at the recorded pace. In games that lock the cursor to turn the camera, the real mouse motion is recorded through Raw Input and replayed as relative `moverel` motion, with clicks where the cursor is. Cursor jumps made by the game itself (for example when a chest or menu closes) are never played back as a sweep, and absolute moves are skipped while a game holds the cursor. Single `key` presses are held for 30 ms so games register them.
+<details>
+<summary>How recording and playback work</summary>
 
-### Share and add macros
+- While the editor is open, **F8** in any window starts recording at once, without the countdown.
+- Shortcuts, long presses, double-clicks, drags and scrolling become readable commands. Keys held for 150 ms or longer and mouse buttons held for 250 ms or longer keep their real length.
+- **Mouse path** also records how the mouse moves. **Timing** keeps the real pauses; without it they are 50 ms.
+- In games that lock the cursor to turn the camera, the real mouse motion is recorded and played back as relative motion. Cursor jumps made by the game are not played back.
+- Key presses last 30 ms and clicks 20 ms, so that games notice them.
+- If only mouse movement and pauses are left at the end and you move the mouse, the macro ends at once.
+- Stopping releases all held keys and buttons. Click and time limits apply to macros too.
+- Input in the app's own windows is neither recorded nor played back.
 
-- **Share…** in the editor saves the selected macro, together with every macro it calls, into one `.bmacro` file on the Desktop and copies it to the clipboard, so it can be pasted straight into a chat or e-mail.
-- **Add** in Macros mode (or **+ Add…** in the editor) picks a `.bmacro` or `.txt` file and adds it to your library. You can also drag files onto the window. Before adding, a preview shows the script and warns about Windows shortcuts, typed text, endless loops, a different screen size and errors. Existing macros are never overwritten: identical ones are skipped, name clashes are added as copies and their `call` lines are updated.
+</details>
+
+<details>
+<summary>Sharing and adding</summary>
+
+- **Share…** saves the macro, together with every macro it calls, to one `.bmacro` file and copies it to the clipboard, so it can be pasted straight into a chat.
+- **Add** takes `.bmacro` and `.txt` files; you can also drag them onto the window. Before adding, you see the script and warnings about Windows shortcuts, typed text, endless loops, another screen size and errors.
+- Your macros are never overwritten: identical ones are skipped, and a macro with a taken name is added as a copy.
+
+</details>
 
 ## Updates and uninstall
 
-Open settings (gear button): the bottom card shows the version, **Check for updates** and **Uninstall…**.
+Both are at the bottom of the settings.
 
-- Updates come from the latest [GitHub release](https://github.com/TheMilize/Bench-Auto-Clicker/releases) (tag `vX.Y.Z` with a `BenchAutoClicker*.exe` asset). The file is downloaded, checked (Windows executable, product name, newer version) and replaces the running copy; the app restarts with your settings and macros intact.
-- Uninstall turns off launch at sign-in, closes the app and deletes its file. Optionally it also deletes settings and macros, offering to save a copy of the macros first. Other files in the same folder are kept.
+- **Check for updates** installs the latest version from the releases page and restarts the app. The file is installed only if its SHA-256 checksum matches the one published by GitHub.
+- **Uninstall…** removes the app and, if you choose so, your settings and macros; it offers to save a copy of the macros first. Other files in the folder are kept.
+
+Settings and macros are stored in `%LOCALAPPDATA%\BenchAutoClicker`.
 
 ## Compatibility
 
-| Platform | Status | Reason |
-|---|---|---|
-| Windows 10/11 x64 | Supported | Ready self-contained `win-x64` build |
-| Linux x64 | Not supported natively | UI uses Windows Forms; input uses `user32.dll` |
-| SteamOS / Steam Deck | Not supported natively | SteamOS is Linux-based; global clicks and hotkeys via Proton are not guaranteed |
-| macOS Intel | Not supported | No `osx-x64` build or Core Graphics input implementation |
-| macOS Apple Silicon | Not supported | No `osx-arm64` build or Core Graphics input implementation |
-
-Test publishes for `linux-x64`, `osx-x64`, and `osx-arm64` fail because the project intentionally targets `net8.0-windows` and Windows Forms. A full port would need a cross-platform UI and separate click, global hotkey, power, and session-lock handling for each OS. Wine and Proton are not officially supported.
+Windows 10/11 x64 only. Linux, SteamOS (Steam Deck) and macOS are not supported, because the app is built on Windows Forms and `user32.dll`; Wine and Proton are not officially supported either.
 
 ## Build from source
 
 Requires .NET 8 SDK on Windows:
 
 ```powershell
-dotnet build .\BenchAutoClicker\BenchAutoClicker.csproj -c Release
-dotnet run --project .\BenchAutoClicker.Checks\BenchAutoClicker.Checks.csproj -c Release
-dotnet run --project .\BenchAutoClicker.UiChecks\BenchAutoClicker.UiChecks.csproj -c Release -- .\TestResults\ui
-dotnet run --project .\BenchAutoClicker.UiChecks\BenchAutoClicker.UiChecks.csproj -c Release -- .\TestResults\native --native-only
 dotnet publish .\BenchAutoClicker\BenchAutoClicker.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o .\release\windows-x64
 ```
 
-Settings are stored in `%LOCALAPPDATA%\BenchAutoClicker\settings.json`.
+<details>
+<summary>Running the checks</summary>
 
-The logic checks use simulated input and never click on the desktop. The Windows UI checks open a diagnostic window, verify every mode at layout boundaries on connected monitors, save screenshots to `TestResults/ui`, and test session completion/restart using simulated input. They do not overwrite user preferences. Close the application before UI checks so global hotkeys are available.
+```powershell
+dotnet run --project .\BenchAutoClicker.Checks\BenchAutoClicker.Checks.csproj -c Release
+dotnet run --project .\BenchAutoClicker.UiChecks\BenchAutoClicker.UiChecks.csproj -c Release -- .\TestResults\ui
+dotnet run --project .\BenchAutoClicker.UiChecks\BenchAutoClicker.UiChecks.csproj -c Release -- .\TestResults\native --native-only
+```
+
+The first command checks the logic with simulated input and never clicks on the desktop. The other two open test windows and save screenshots to `TestResults`; they do not overwrite your settings. Close the app first, so that its shortcuts are free.
+
+</details>
 
 ## License
 
-Distributed under the [MIT License](LICENSE).
+[MIT](LICENSE)
 
 ---
 
 # Bench Auto Clicker (RU)
 
-Bench Auto Clicker — автономный многорежимный автокликер для Windows 10/11. Язык интерфейса определяется по Windows: русский или английский (английский — для остальных системных языков). Его можно изменить в настройках.
+[English](#bench-auto-clicker) · **Русский**
 
-Версия 2.1 добавляет прозрачный знак мыши, светлую/тёмную тему и акцент Windows, выбор языка, автозапуск при входе и мини-меню возле часов. В версии 2.1.2 окно рисуется единым кадром, а разделы не пересоздаются при переключении: это устраняет поэтапное появление пустых полей.
+Автокликер с макросами для Windows 10/11 x64. Один файл: устанавливать ничего не нужно, права администратора не требуются. Интерфейс на русском и английском.
 
-Версия 2.2 добавляет логотип мыши со стрелкой повторения и настраиваемые глобальные сочетания для запуска/остановки и выбора режима. Настройки проверяют повторы, служебные и занятые комбинации перед применением.
-
-Версия 2.2.2 сокращает обновления интерфейса в простое, сохраняет незаконченный ввод чисел при автосохранении и учитывает длительность обработки клика в сериях. Одновременные запросы завершения теперь ожидают полной остановки рабочего потока.
-
-Версия 2.3 добавляет **макросы**: запись или ручное написание длинных сценариев с сочетаниями клавиш, вводом текста, плавными движениями, перетаскиванием, прокруткой, вложенными циклами, условиями по цвету пикселя и окну, ожиданиями с тайм-аутом, случайными паузами и вызовом других макросов. См. раздел [Макросы](#макросы).
-
-Версия 2.4 добавляет [обмен макросами](#поделиться-и-добавить-макрос), [встроенное обновление и удаление](#обновление-и-удаление).
-
-Версия 2.5 добавляет [визуальный редактор шагов](#шаги) и более точную запись: зажатия клавиш и кнопок мыши сохраняют реальную длительность.
-
-В версии 2.0: новый графитовый интерфейс с голубым акцентом, интерактивные дорожки числовых полей, удержание `+/−`, быстрые пресеты, лимиты физических кликов и времени, статистика сессии и автоматическое сохранение настроек. `0` отключает соответствующий лимит (отображается `∞`). Двойной клик считается за два: нечётный лимит завершает сессию до следующего двойного клика, который превысил бы ограничение.
+**[Скачать последнюю версию](https://github.com/TheMilize/Bench-Auto-Clicker/releases/latest)** · [Все версии и изменения](https://github.com/TheMilize/Bench-Auto-Clicker/releases)
 
 ## Режимы
 
-- **По скорости** — постоянный темп от 0,2 до 50 кликов в секунду.
-- **Случайный интервал** — один клик после случайной паузы. По умолчанию диапазон составляет от 1 до 15 секунд.
-- **Сериями** — несколько быстрых кликов подряд, затем настраиваемая пауза.
-- **Макросы** — воспроизводит записанный или написанный сценарий заданное число раз (0 — бесконечно) с множителем скорости и случайным разбросом пауз.
+- **Скорость** — постоянный темп от 0,2 до 50 кликов в секунду.
+- **Случайно** — один клик после случайной паузы, по умолчанию от 1 до 15 секунд.
+- **Серии** — несколько быстрых кликов подряд, затем пауза.
+- **Макросы** — выполняет записанный или написанный сценарий: клавиши, текст, клики, движения мыши.
 
-Во всех режимах кликов можно выбрать кнопку мыши, кликать в текущей позиции курсора или в сохранённой точке, добавить небольшой случайный разброс позиции и настроить задержку перед запуском.
-
-Интерфейс автоматически переключается между широким, компактным и телефонным расположением. Для каждого варианта задана безопасная минимальная высота: выбранный режим, общие настройки и кнопка запуска всегда остаются в окне одновременно, без скрытых элементов и прокрутки.
+Для кликов выбираются кнопка мыши, место (за курсором или в сохранённой точке), небольшой случайный разброс, задержка перед стартом, лимиты кликов и времени (`0` — без лимита, двойной клик считается за два).
 
 ## Быстрый старт
 
-1. Запустите `BenchAutoClicker.exe` из папки `release\windows-x64`.
-2. Выберите режим и параметры.
-3. Для кликов в определённом месте наведите туда курсор и нажмите **F7**.
-4. Нажмите **F6** для запуска. Повторное нажатие F6 останавливает кликер.
+1. Запустите `BenchAutoClicker.exe` и выберите режим.
+2. Чтобы кликать в одном месте, наведите туда курсор и нажмите **F7**.
+3. Нажмите **F6** для запуска и ещё раз **F6** для остановки.
 
-Через кнопку-шестерёнку доступны язык, **Автозапуск при входе** и **Режим в трее**. Автозапуск и трей по умолчанию выключены; язык и тема определяются системой. Автозапуск открывает только приложение — клики автоматически не включаются. После включения автозапуска храните EXE в постоянной папке.
+| Клавиша (в любом окне) | Действие |
+|---|---|
+| **F6** | запуск или остановка |
+| **F7** | запомнить место курсора для кликов |
+| **Ctrl + Shift + 1 / 2 / 3 / 4** | «Скорость» / «Случайно» / «Серии» / «Макросы», пока кликер остановлен |
+| **Ctrl + Shift + F6** | аварийная остановка |
 
-Версия 2.2.1 создаёт задачу Планировщика Windows для текущего пользователя с запуском через 15 секунд после входа, рабочей папкой EXE и повтором при ошибке. Применение настройки проверяет сохранённую задачу и переносит прежнюю запись Run. Журнал запуска находится в `%LOCALAPPDATA%\BenchAutoClicker\startup.log`. Команда `BenchAutoClicker.exe --repair-startup` восстанавливает регистрацию для указанного EXE.
+Клавиши запуска и режимов меняются в настройках (кнопка-шестерёнка).
 
-В режиме трея главное окно скрывается с панели задач. Нажатие на значок возле часов открывает мини-меню: старт/стоп, выбор режима, состояние сессии и открытие настроек. Двойное нажатие открывает главное окно. Крестик главного окна возвращает его в трей; пункт **Выход** в меню правой кнопки останавливает кликер и завершает приложение. Расположением значка возле часов или в скрытой области управляет Windows.
+<details>
+<summary>Подробнее о клавишах и остановке</summary>
 
-Горячие клавиши работают глобально:
+- Чтобы сменить сочетание, нажмите на его поле в **Настройки → Горячие клавиши** и нажмите новое; Esc отменяет. При открытии настроек сессия останавливается, а горячие клавиши не работают, пока окно не закрыто.
+- F7, аварийная остановка и сочетания с клавишей Windows зарезервированы.
+- Если `Ctrl + Shift + F6` занято другой программой, аварийной остановкой становится `Ctrl + Shift + F12`; действующая клавиша показана в боковой панели. Без аварийной клавиши кликер не запускается.
+- Клики по самому окну Bench Auto Clicker пропускаются. Кликер останавливается при блокировке Windows и переходе компьютера в сон.
+- В программах, запущенных с более высокими правами, Windows кликать не даёт.
 
-- **F6** — запуск или остановка;
-- **Ctrl + Shift + 1 / 2 / 3 / 4** — выбор «Скорость» / «Случайно» / «Серии» / «Макросы» при остановленном кликере;
-- **F7** — сохранить текущую позицию курсора;
-- **Ctrl + Shift + F6** — аварийная остановка.
+</details>
 
-Все пять сочетаний запуска и режимов меняются через **Настройки → Горячие клавиши**: нажмите поле и новое сочетание. Escape отменяет запись. Открытие настроек останавливает сессию и отключает горячие клавиши до закрытия диалога. F7 и аварийные сочетания остаются служебными. Сочетания с клавишей Windows зарезервированы системой.
+<details>
+<summary>Значок в трее и автозапуск</summary>
 
-Если `Ctrl + Shift + F6` уже занята другой программой, Bench Auto Clicker автоматически попробует резервную комбинацию `Ctrl + Shift + F12` и покажет фактическую клавишу в боковой панели. Без доступной аварийной комбинации запуск блокируется.
+Обе возможности включаются в настройках, по умолчанию они выключены.
 
-Клики по самому окну Bench Auto Clicker автоматически пропускаются. Кликер также останавливается при блокировке сеанса Windows и переходе компьютера в сон. Он не запрашивает права администратора и по правилам Windows не сможет кликать в окнах, запущенных с более высокими правами.
+**Меню возле часов**
+
+- Главное окно скрывается с панели задач. Щелчок по значку в трее открывает небольшое окно: старт/стоп, режим и состояние сессии. В режиме «Макросы» там виден и список макросов: щелчок по имени запускает макрос, переключатель отключает или включает его.
+- Меню правой кнопки делает то же из любого режима: **Запустить макрос** и **Включённые макросы**. Запуск из трея использует задержку, повторы и скорость из главного окна.
+- Двойной щелчок открывает главное окно, а его закрытие возвращает программу в трей. **Выход** в меню правой кнопки закрывает программу. Windows может прятать значок за стрелкой **^**.
+
+**Автозапуск**
+
+- Открывает только программу: клики сами не начинаются. Храните exe в постоянной папке.
+- Это задача Планировщика Windows для текущего пользователя: она запускает программу через 15 секунд после входа и повторяет попытку при ошибке. Журнал — `%LOCALAPPDATA%\BenchAutoClicker\startup.log`, заново создать задачу можно командой `BenchAutoClicker.exe --repair-startup`.
+
+</details>
 
 ## Макросы
 
-Выберите режим **Макросы**, затем **Редактор…** для работы с библиотекой или **● Запись** для новой записи. Запись начинается через 3 секунды и останавливается клавишей **F8**. Пока открыт редактор, **F8** в любом окне сразу начинает запись (F8 во время отсчёта пропускает его); F8 в главном окне открывает редактор и начинает запись. Редактор не сворачивается и показывает время и число записанных событий. Сочетания (`key Ctrl+C`), долгие нажатия (`hold W 2s`), клики, двойные клики, перетаскивания и прокрутка превращаются в читаемые команды с реальными или короткими паузами. Траекторию мыши можно записывать по желанию. Ввод в окнах Bench Auto Clicker и программный ввод не записываются.
+Выберите режим **Макросы** и нажмите **● Запись**: через 3 секунды программа начнёт записывать клавиши, клики и прокрутку, **F8** остановит запись. Сохраните макрос, закройте редактор и нажмите **F6**, чтобы его выполнить.
 
-Команды: `key`, `down`/`up`, `hold`, `type`, `click`/`dclick`/`rclick`/`mclick`, `mdown`/`mup`, `move`/`moverel` (с необязательной длительностью плавного движения), `wheel`/`hwheel`, `wait` (мс, `s`, `m`, `h` или диапазон `min..max`), `repeat [N] … end`, `while [not] … end`, `if [not] … else … end`, `waitpixel`, `waitwindow`, `waituntil`, `focus`, `call`, `status`, `break`, `stop`. Условия: `pixel X Y #RRGGBB [допуск]` и `window "часть заголовка"`. Кнопка **Справка** в редакторе содержит все команды и названия клавиш, **Вставить** добавляет шаблоны и умеет захватывать позицию курсора и цвет под ним, ошибки показываются с номером строки.
+- **Редактор** — макрос показан списком шагов: их можно менять, переставлять и копировать, **Ctrl+Z** отменяет любую правку. Макрос можно писать и текстом: с циклами, условиями и вызовом других макросов.
+- **Клавиши** — у каждого макроса может быть своя клавиша или кнопка мыши и своё число повторов.
+- **Отключение** — в **Настройки → Макросы** можно отключить то, что сейчас не нужно. Макрос при этом не удаляется.
+- **Обмен** — **Поделиться…** в редакторе сохраняет макрос в один файл, **Добавить** показывает, что внутри такого файла, и только потом добавляет его.
 
-**∞ До F6** повторяет выбранный макрос, пока снова не нажата клавиша запуска/остановки (то же, что «Повторов = 0»); повторное нажатие возвращает прежнее число. F6 и аварийная остановка работают во время воспроизведения. Остановка отпускает все зажатые клавиши и кнопки мыши. Лимиты кликов и времени действуют и для макросов. Нажатия, направленные в окно Bench Auto Clicker, пропускаются, а макрос, который нажимал бы сочетание запуска/остановки или аварийной остановки, отклоняется до старта. Макросы хранятся как текстовые файлы `.bmacro` в `%LOCALAPPDATA%\BenchAutoClicker\Macros`, .
+<details>
+<summary>Пример сценария и команды</summary>
 
-### Своя клавиша для каждого макроса
+```text
+key Win+R
+wait 600
+type "notepad"
+key Enter
+waitwindow "Блокнот" timeout 10s
+repeat 3
+    type "Привет!\n" 15
+    wait 200..400
+end
+if pixel 100 200 #FF0000 15
+    click right 100 200
+else
+    call "Другой макрос"
+end
+```
 
-Кнопка **Клавиши** в режиме «Макросы» назначает каждому макросу своё глобальное сочетание (клавиша, сочетание, средняя или боковая кнопка мыши — её нажимают над полем; буква или цифра при этом не печатается в других окнах, пока программа открыта) и своё число повторов (0 — пока не остановите). Клавиша сразу запускает макрос в любом окне: выбирать его и ждать задержку перед стартом не нужно. Повторное нажатие останавливает макрос, а клавиша другого макроса останавливает текущий и запускает свой: одновременно играет один макрос. Запуск/стоп и аварийная остановка работают как обычно. Скорость, разброс пауз и лимиты общие для всех макросов. При переименовании макроса клавиша сохраняется. Кнопка мыши сохраняет и обычное действие, например «Назад» в браузере. Макрос, который сам нажимает назначенную макросу клавишу, отклоняется до старта.
+| | Команды |
+|---|---|
+| Клавиатура | `key`, `down` / `up`, `hold`, `type` |
+| Мышь | `click`, `dclick`, `rclick`, `mclick`, `mdown` / `mup`, `move`, `moverel`, `wheel`, `hwheel` |
+| Ожидание | `wait` (мс, `s`, `m`, `h` или диапазон `200..400`), `waitpixel`, `waitwindow`, `waituntil` |
+| Циклы и условия | `repeat [N]`, `while [not]`, `if [not]` … `else`, каждый блок закрывает `end`; `break`, `stop` |
+| Прочее | `focus`, `call`, `status` |
 
-Записи часто заканчиваются мелкими движениями мыши и паузами. Если в последнем повторе остались только они и вы двинули мышью, макрос сразу завершается и отдаёт мышь вам. Клик удерживается 20 мс, чтобы его замечали игры.
+Условия: `pixel X Y #RRGGBB [допуск]` и `window "часть заголовка"`. **Справка** в редакторе объясняет все команды и названия клавиш. **Вставить** добавляет шаблоны и умеет брать позицию курсора или цвет под ним.
 
-### Шаги
+</details>
 
-Редактор показывает макрос списком шагов: значок по типу команды, понятное описание («Удерживать W — 1,5 с», «Клик правой — 10, 20»), вложенность блоков и ошибочные строки красным. **✎ Изменить** (двойной щелчок, Enter, F2) открывает форму с отдельными полями: можно просто нажать нужное сочетание, взять координаты с курсора, выбрать кнопку мыши; результат проверяется до сохранения. **↑ / ↓** (Alt+↑/↓) перемещают шаг или весь блок, **Копия** (Ctrl+D) дублирует, **Удалить** удаляет, **+ Шаг** вставляет команду после выбранной. **</> Текст** переключает на текст сценария; оба вида редактируют один и тот же макрос.
+<details>
+<summary>Редактор: шаги, копирование, отмена</summary>
 
-Несколько шагов выделяются Shift/Ctrl+щелчком (Ctrl+A — все); затем **Копировать** (Ctrl+C), вырезать (Ctrl+X) и **Вставить** (Ctrl+V) после выбранного шага — в том же или другом макросе; если выделение задевает блок, он берётся целиком. В буфер попадает обычный текст сценария, поэтому шаги можно вставить и в текстовый вид, и в чат. Чтобы вставить один макрос в середину другого, щёлкните его правой кнопкой в библиотеке (или **Вставить → Другой макрос из библиотеки**): **Вставить его шаги** встраивает копию, которую можно менять отдельно, **Вставить вызов** добавляет `call "Имя"` — тогда последующие изменения того макроса будут учитываться. **Копировать весь макрос** кладёт весь сценарий в буфер обмена.
+- Двойной щелчок по шагу (или Enter, F2, **✎ Изменить**) открывает форму: можно нажать само сочетание, взять место с курсора, выбрать кнопку мыши. Шаги с ошибками показаны красным.
+- **Alt+↑ / ↓** перемещают шаг или весь блок, **Ctrl+D** дублирует, **Delete** удаляет, **+ Шаг** добавляет команду после выбранной.
+- Несколько шагов выделяются щелчком с Shift или Ctrl. **Ctrl+C**, **Ctrl+X** и **Ctrl+V** работают внутри макроса и между макросами. В буфер попадает обычный текст, поэтому шаги можно отправить и в чат.
+- **Ctrl+Z** отменяет любую правку, в том числе удаление шагов, **Ctrl+Y** возвращает её. У каждого макроса своя история, она хранится до закрытия редактора.
+- **Вставить → Другой макрос из библиотеки** добавляет копию его шагов или вызов `call "Имя"`, который учитывает будущие изменения того макроса. При переименовании макроса его вызовы в других макросах исправляются сами.
+- **</> Текст** показывает тот же макрос текстом.
 
-### Точность записи
+</details>
 
-Ввод перехватывается в отдельном потоке с системным временем каждого события, поэтому занятое окно больше не растягивает и не обрезает зажатия. Клавиша, зажатая на 150 мс и дольше, записывается как `hold K <время>`, кнопка мыши от 250 мс — как `mdown`/`wait`/`mup`, а отпускания сохраняют точное время даже с короткими паузами. Записанная траектория мыши сохраняет форму и скорость (упрощается до значимых точек) и воспроизводится плавно в записанном темпе. В играх, где курсор зафиксирован и мышь вращает камеру, записывается реальное движение мыши (Raw Input) и воспроизводится как относительное `moverel`, а клики — там, где курсор. Скачки курсора, которые делает сама игра (например, при закрытии сундука или меню), не превращаются в движение, а абсолютные перемещения пропускаются, пока игра держит курсор. Одиночное нажатие `key` удерживается 30 мс, чтобы его замечали игры.
+<details>
+<summary>Клавиши, повторы и отключение</summary>
 
-### Поделиться и добавить макрос
+- Клавиша макроса запускает его сразу и в любом окне: выбирать макрос и ждать задержку не нужно. Повторное нажатие останавливает макрос, а клавиша другого макроса переключает на него: одновременно играет один.
+- Подходит клавиша, сочетание, средняя или боковая кнопка мыши (её нажимают над полем). Пока программа открыта, назначенная буква или цифра не печатается в других окнах, а кнопка мыши сохраняет обычное действие.
+- `0` повторов — пока не остановите. **∞ До F6** делает то же для макроса, выбранного в главном окне. Скорость, разброс пауз и лимиты общие для всех макросов.
+- Макрос, который сам нажимает клавишу запуска, аварийную клавишу или клавишу, назначенную макросу, не запускается.
+- Отключённый макрос пропадает из списка в главном окне и освобождает клавишу для других программ. В редакторе он остаётся с пометкой **откл.**, и другие макросы по-прежнему могут вызвать его через `call`. Двум макросам можно дать одну клавишу, пока один из них отключён, — удобно держать набор для каждой игры.
 
-- **Поделиться…** в редакторе сохраняет выбранный макрос вместе со всеми вызываемыми им макросами в один файл `.bmacro` на рабочем столе и копирует его в буфер обмена — его можно сразу вставить в чат или письмо.
-- **Добавить** в режиме «Макросы» (или **+ Добавить…** в редакторе) выбирает файл `.bmacro` или `.txt` и добавляет его в вашу библиотеку. Файлы можно и просто перетащить на окно. Перед добавлением показывается текст макроса и предупреждения: Windows-сочетания, ввод текста, бесконечные циклы, другое разрешение экрана, ошибки. Ваши макросы никогда не перезаписываются: одинаковые пропускаются, совпадающие по имени добавляются копией, а строки `call` исправляются.
+</details>
+
+<details>
+<summary>Как работают запись и выполнение</summary>
+
+- Пока открыт редактор, **F8** в любом окне начинает запись сразу, без отсчёта.
+- Сочетания, долгие нажатия, двойные клики, перетаскивания и прокрутка превращаются в понятные команды. Зажатия клавиш от 150 мс и кнопок мыши от 250 мс сохраняют настоящую длительность.
+- **Траектория** записывает и движения мыши. **Паузы** сохраняют настоящие паузы; без этого они по 50 мс.
+- В играх, где курсор зафиксирован и мышь вращает камеру, записывается настоящее движение мыши и воспроизводится как относительное. Скачки курсора, которые делает сама игра, не воспроизводятся.
+- Нажатие клавиши длится 30 мс, клик — 20 мс, чтобы их замечали игры.
+- Если в конце остались только движения мыши и паузы, а вы двинули мышью, макрос сразу завершается.
+- При остановке отпускаются все зажатые клавиши и кнопки. Лимиты кликов и времени действуют и для макросов.
+- Ввод в окнах самой программы не записывается и не воспроизводится.
+
+</details>
+
+<details>
+<summary>Как поделиться макросом и добавить чужой</summary>
+
+- **Поделиться…** сохраняет макрос вместе со всеми макросами, которые он вызывает, в один файл `.bmacro` и копирует его в буфер обмена: файл можно сразу вставить в чат.
+- **Добавить** принимает файлы `.bmacro` и `.txt`; их можно и перетащить на окно. Перед добавлением видны текст макроса и предупреждения: сочетания Windows, ввод текста, бесконечные циклы, другое разрешение экрана, ошибки.
+- Ваши макросы не перезаписываются: одинаковые пропускаются, а макрос с занятым именем добавляется копией.
+
+</details>
 
 ## Обновление и удаление
 
-Откройте настройки (шестерёнка): в нижней карточке — версия, **Проверить обновления** и **Удалить с ПК…**.
+Обе кнопки находятся внизу настроек.
 
-- Обновления берутся из последнего [релиза на GitHub](https://github.com/TheMilize/Bench-Auto-Clicker/releases) (тег `vX.Y.Z` с файлом `BenchAutoClicker*.exe`). Файл скачивается, проверяется (исполняемый файл Windows, название продукта, более новая версия) и заменяет текущую копию; приложение перезапускается, настройки и макросы сохраняются.
-- Удаление отключает автозапуск, закрывает приложение и удаляет его файл. По желанию удаляются и настройки с макросами — перед этим можно сохранить копию макросов. Другие файлы в той же папке не трогаются.
+- **Проверить обновления** устанавливает последнюю версию со страницы релизов и перезапускает программу. Файл устанавливается, только если его контрольная сумма SHA-256 совпала с опубликованной на GitHub.
+- **Удалить с ПК…** удаляет программу и, по желанию, настройки с макросами; перед этим можно сохранить копию макросов. Другие файлы в папке остаются.
+
+Настройки и макросы хранятся в `%LOCALAPPDATA%\BenchAutoClicker`.
 
 ## Совместимость
 
-| Платформа | Статус | Причина |
-|---|---|---|
-| Windows 10/11 x64 | Поддерживается | Готовая автономная сборка `win-x64` |
-| Linux x64 | Не поддерживается нативно | Интерфейс использует Windows Forms, а ввод — `user32.dll` |
-| SteamOS / Steam Deck | Не поддерживается нативно | SteamOS основана на Linux; работа глобальных кликов и хоткеев через Proton не гарантируется |
-| macOS Intel | Не поддерживается | Нет сборки `osx-x64` и реализации ввода через Core Graphics |
-| macOS Apple Silicon | Не поддерживается | Нет сборки `osx-arm64` и реализации ввода через Core Graphics |
-
-Проверочные публикации для `linux-x64`, `osx-x64` и `osx-arm64` завершаются ошибкой, поскольку проект целенаправленно использует `net8.0-windows` и Windows Forms. Для полноценного переноса понадобится кроссплатформенный интерфейс и отдельные реализации кликов, глобальных горячих клавиш, управления питанием и блокировкой сеанса для каждой ОС. Wine и Proton официально не поддерживаются.
+Только Windows 10/11 x64. Linux, SteamOS (Steam Deck) и macOS не поддерживаются: программа построена на Windows Forms и `user32.dll`. Wine и Proton официально тоже не поддерживаются.
 
 ## Сборка из исходников
 
-Требуется .NET 8 SDK на Windows:
+Нужен .NET 8 SDK на Windows:
 
 ```powershell
-dotnet build .\BenchAutoClicker\BenchAutoClicker.csproj -c Release
-dotnet run --project .\BenchAutoClicker.Checks\BenchAutoClicker.Checks.csproj -c Release
 dotnet publish .\BenchAutoClicker\BenchAutoClicker.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o .\release\windows-x64
 ```
 
-Настройки сохраняются в `%LOCALAPPDATA%\BenchAutoClicker\settings.json`.
+<details>
+<summary>Запуск проверок</summary>
+
+```powershell
+dotnet run --project .\BenchAutoClicker.Checks\BenchAutoClicker.Checks.csproj -c Release
+dotnet run --project .\BenchAutoClicker.UiChecks\BenchAutoClicker.UiChecks.csproj -c Release -- .\TestResults\ui
+dotnet run --project .\BenchAutoClicker.UiChecks\BenchAutoClicker.UiChecks.csproj -c Release -- .\TestResults\native --native-only
+```
+
+Первая команда проверяет логику на имитации ввода и никогда не кликает по рабочему столу. Две другие открывают тестовые окна и сохраняют снимки в `TestResults`; ваши настройки они не перезаписывают. Перед запуском закройте программу, чтобы её сочетания были свободны.
+
+</details>
 
 ## Лицензия
 
-Проект распространяется по [лицензии MIT](LICENSE).
+[MIT](LICENSE)

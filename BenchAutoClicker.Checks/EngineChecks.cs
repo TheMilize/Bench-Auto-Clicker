@@ -89,6 +89,38 @@ internal static class EngineChecks
             $"Expected a {expectedWaitMilliseconds} ms burst wait, got {delay.TotalMilliseconds} ms.");
     }
 
+    /// <summary>The number of clicks in a second must be the one that was asked for, not what coarse timers allow.</summary>
+    public static async Task ExactRate(ClickMode mode)
+    {
+        const int clicks = 60;
+        var times = new List<long>();
+        await Finish(Configuration(mode) with { BurstClickCount = clicks, BurstPauseSeconds = 5, MaxClicks = clicks }, _ =>
+        {
+            times.Add(Stopwatch.GetTimestamp());
+            return ClickResult.Sent(Point.Empty, 1);
+        });
+        var gaps = times.Zip(times.Skip(1), (from, to) => Stopwatch.GetElapsedTime(from, to).TotalMilliseconds).ToArray();
+        Assert(Math.Abs(gaps.Average() - 20) < 2.5, $"Asked for a click every 20 ms, got {gaps.Average():0.0} ms.");
+        Assert(gaps.Min() > 9, $"Two clicks came only {gaps.Min():0.0} ms apart.");
+    }
+
+    public static async Task LateClicks()
+    {
+        // Virtual time: every timer fires late by the next value of the list, in milliseconds.
+        var time = new LateTimeProvider(8, 0, 12, 0, 19, 0, 20, 0, 500, 0, 0);
+        var at = new List<double>();
+        await using var engine = new ClickEngine(_ =>
+        {
+            at.Add(time.Now);
+            return ClickResult.Sent(Point.Empty, 1);
+        }, time);
+        engine.Start(Configuration(ClickMode.Speed) with { MaxClicks = 12 });
+        while (engine.IsRunning) await Task.Delay(5);
+        var gaps = at.Zip(at.Skip(1), (from, to) => to - from).ToArray();
+        // Late by 8: the next wait is shorter. By 12 or 19: still at least half an interval. By 20 or more: a fresh start.
+        Assert(gaps.SequenceEqual([28, 12, 32, 10, 39, 10, 40, 20, 520, 20, 20]), "Got gaps " + string.Join(", ", gaps));
+    }
+
     public static async Task DurationLimit()
     {
         var clicks = 0;
@@ -317,6 +349,24 @@ internal static class EngineChecks
         if (!condition)
         {
             throw new InvalidOperationException(message);
+        }
+    }
+
+    /// <summary>A clock that jumps to the end of each wait plus a given delay.</summary>
+    private sealed class LateTimeProvider(params int[] delays) : TimeProvider
+    {
+        private long _timestamp;
+        private int _timers;
+
+        public double Now => TimeSpan.FromTicks(Interlocked.Read(ref _timestamp)).TotalMilliseconds;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var late = delays[Math.Min(_timers++, delays.Length - 1)];
+            Interlocked.Add(ref _timestamp, dueTime.Ticks + TimeSpan.FromMilliseconds(late).Ticks);
+            return System.CreateTimer(callback, state, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
         }
     }
 

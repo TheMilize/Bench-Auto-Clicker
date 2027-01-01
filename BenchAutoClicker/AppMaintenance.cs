@@ -21,6 +21,7 @@ internal sealed class UpdateForm : Form
 
     public UpdateForm()
     {
+        SuspendLayout(); // Scaled as a whole at the end, not while it is still empty.
         Text = AppStrings.T("Обновление Bench Auto Clicker", "Bench Auto Clicker update");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -58,6 +59,7 @@ internal sealed class UpdateForm : Form
             Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
             BorderStyle = BorderStyle.None, BackColor = Theme.Card, ForeColor = Theme.Text, Visible = false
         };
+        _notes.HandleCreated += (_, _) => Theme.ApplyScrollBars(_notes);
         _progress = new ProgressBar { Dock = DockStyle.Fill, Visible = false, Margin = new Padding(0, 6, 0, 6) };
         var buttons = new BufferedTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.Window, Padding = new Padding(0, 12, 0, 0) };
         buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -85,6 +87,7 @@ internal sealed class UpdateForm : Form
         layout.Controls.Add(_progress, 0, 3);
         layout.Controls.Add(buttons, 0, 4);
         CancelButton = _secondary;
+        ResumeLayout(true);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -135,16 +138,14 @@ internal sealed class UpdateForm : Form
             _secondary.Text = AppStrings.T("Позже", "Later");
             AcceptButton = _primary;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
         {
         }
-        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or InvalidOperationException or System.Text.Json.JsonException)
         {
             if (IsDisposed) return;
             _title.Text = AppStrings.T("Не удалось проверить обновления", "Could not check for updates");
-            _status.Text = exception is HttpRequestException
-                ? AppStrings.T("Нет связи с GitHub. Проверьте интернет и попробуйте ещё раз.", "GitHub is unreachable. Check your connection and try again.")
-                : exception.Message;
+            _status.Text = Explain(exception);
             _status.ForeColor = Theme.Amber;
             ShowReleasesButton();
         }
@@ -167,21 +168,28 @@ internal sealed class UpdateForm : Form
             DialogResult = DialogResult.OK;
             Close();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
         {
         }
-        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or InvalidOperationException or IOException or
+                                              UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             if (IsDisposed) return;
             _busy = false;
             _primary.Enabled = true;
             _progress.Visible = false;
             _title.Text = AppStrings.T("Обновление не установлено", "The update was not installed");
-            _status.Text = exception.Message;
+            _status.Text = Explain(exception);
             _status.ForeColor = Theme.Amber;
             ShowReleasesButton();
         }
     }
+
+    /// <summary>A lost connection and an answer that never came (a timeout) have technical messages of their own.</summary>
+    private static string Explain(Exception exception) =>
+        exception is HttpRequestException or HttpIOException or OperationCanceledException
+            ? AppStrings.T("Нет связи с GitHub. Проверьте интернет и попробуйте ещё раз.", "GitHub is unreachable. Check your connection and try again.")
+            : exception.Message;
 
     private void ShowReleasesButton()
     {
@@ -279,6 +287,7 @@ internal sealed class UninstallForm : Form
     public UninstallForm(MacroLibrary library)
     {
         _library = library;
+        SuspendLayout(); // Scaled as a whole at the end, not while it is still empty.
         Text = AppStrings.T("Удаление Bench Auto Clicker", "Uninstall Bench Auto Clicker");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -358,6 +367,7 @@ internal sealed class UninstallForm : Form
         layout.Controls.Add(buttons, 0, 5);
         CancelButton = cancel;
         AcceptButton = cancel; // Enter must not uninstall by accident.
+        ResumeLayout(true);
     }
 
     protected override void OnHandleCreated(EventArgs e)

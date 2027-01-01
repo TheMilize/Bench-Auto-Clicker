@@ -25,6 +25,8 @@ internal static class MacroChecks
         ("Macro speed scales waits", () => SpeedScales().GetAwaiter().GetResult()),
         ("Recorder folds shortcuts and holds", RecorderShortcuts),
         ("Recorder folds clicks, double-clicks and drags", RecorderMouse),
+        ("Recorded drags take as long as the real ones", RecorderDragTime),
+        ("Recorder keeps a click whole when the mouse trembles", RecorderTremblingClick),
         ("Recorder keeps modifiers around mouse input", RecorderModifierClick),
         ("Recorder output always parses", RecorderOutputParses),
         ("Recorder keeps short holds and long mouse presses exact", RecorderExactHolds),
@@ -41,12 +43,21 @@ internal static class MacroChecks
         ("Steps move, copy and delete whole blocks", StepsStructure),
         ("Selections, clipboard fragments and embedded macros keep blocks whole", () => English(StepsRanges)),
         ("Step fields rebuild the same command", () => English(StepFields)),
+        ("Step fields keep text made of spaces", () => English(StepSpaces)),
+        ("Undo and redo return every version of a macro", HistoryVersions),
+        ("Undo takes back a joined action at once and forgets only the oldest changes", HistoryLimits),
         ("Macro library saves, renames and deletes", Library),
+        ("Renaming a macro updates the calls to it and nothing else", RenameCalls),
+        ("Switched-off macros follow renames and never affect new ones", DisabledMacros),
+        ("Long and awkward macro names always give a free, valid name", LongNames),
         ("Bundled example macros parse", Examples),
         ("Shared file carries called macros", PackageRoundTrip),
         ("Plain macro file imports under its file name", PlainImport),
         ("Import skips duplicates and renames conflicts with their calls", ImportConflicts),
-        ("Import preview names risky commands", ImportRisks)
+        ("Import never drops a macro whose name a renamed one would take", ImportNumberedNames),
+        ("Import finds a free name for the longest names", ImportLongNames),
+        ("Import preview names risky commands", ImportRisks),
+        ("Import preview sees risky keys however they are pressed", ImportRiskyKeys)
     ];
 
     private const string EveryCommand = """
@@ -323,7 +334,41 @@ internal static class MacroChecks
         };
         var script = MacroRecordingCompiler.Compile(events);
         Expect(script, "dclick 100 100", "wait 750", "click right 50 50", "wait 960", "mdown left 10 10",
-            "wait 400", "move 300 10 400", "mup left 300 10", "wait 600", "wheel -2 5 5");
+            "move 300 10 400", "mup left 300 10", "wait 600", "wheel -2 5 5");
+    }
+
+    private static void RecorderDragTime()
+    {
+        // The path is not recorded, so the drag becomes one move: it already lasts as long as the button was held.
+        var drag = new List<RecordedEvent> { Button(0, MacroButton.Left, true, 10, 10), Button(900, MacroButton.Left, false, 300, 10), Key(1000, 0x41, true), Key(1050, 0x41, false) };
+        Expect(MacroRecordingCompiler.Compile(drag), "mdown left 10 10", "move 300 10 900", "mup left 300 10", "wait 100", "key A");
+        Expect(MacroRecordingCompiler.Compile(drag, new RecordingOptions(KeepTiming: false)),
+            "mdown left 10 10", "move 300 10 900", "mup left 300 10", "wait 50", "key A");
+        // A key pressed on the way keeps its moment; the move takes the time that is left.
+        var withKey = new List<RecordedEvent>
+        {
+            Button(0, MacroButton.Left, true, 10, 10), Key(300, 0x20, true), Key(350, 0x20, false), Button(900, MacroButton.Left, false, 300, 10)
+        };
+        Expect(MacroRecordingCompiler.Compile(withKey), "mdown left 10 10", "wait 300", "key Space", "move 300 10 550", "mup left 300 10");
+    }
+
+    private static void RecorderTremblingClick()
+    {
+        var path = new RecordingOptions(IncludeMoves: true);
+        var click = new List<RecordedEvent>
+        {
+            Button(0, MacroButton.Left, true, 100, 100), Raw(10, 1, 0), Move(11, 101, 100), Raw(20, 0, 1), Move(21, 101, 101),
+            Button(80, MacroButton.Left, false, 101, 101)
+        };
+        Expect(MacroRecordingCompiler.Compile(click, path), "click 100 100");
+
+        // In a game the cursor stands still while the camera turns: that turn must not be folded away.
+        var camera = new List<RecordedEvent> { Button(0, MacroButton.Left, true, 100, 100) with { Locked = true } };
+        for (var step = 1; step <= 10; step++) camera.Add(Raw(step * 10, 12, 0) with { Locked = true });
+        camera.Add(Button(120, MacroButton.Left, false, 100, 100) with { Locked = true });
+        var script = MacroRecordingCompiler.Compile(camera, path);
+        Assert(script.Contains("mdown left", StringComparison.Ordinal) && script.Contains("moverel 1", StringComparison.Ordinal) &&
+               script.Contains("mup left", StringComparison.Ordinal), script);
     }
 
     private static void RecorderModifierClick()
@@ -647,6 +692,15 @@ internal static class MacroChecks
         Assert(!MacroSteps.CanEdit("end") && !MacroSteps.CanEdit("  else") && MacroSteps.CanEdit("break"), "else/end are not editable on their own.");
     }
 
+    private static void StepSpaces()
+    {
+        foreach (var line in new[] { "type \" \"", "type \"  \" 30", "type \" word \"", "type \"a\\n\"", "type \"\\t\"" })
+        {
+            var composed = MacroSteps.Template(line).Compose();
+            Assert(composed == line, $"{line} → {composed}");
+        }
+    }
+
     private static void RecorderOutputParses()
     {
         var random = new Random(7);
@@ -690,6 +744,174 @@ internal static class MacroChecks
             library.Delete("Renamed");
             Assert(!library.Exists("Renamed"), "Delete failed.");
             Assert(MacroLibrary.Clean("a:b*c ") == "a_b_c", MacroLibrary.Clean("a:b*c "));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, true); } catch { }
+        }
+    }
+
+    private static void HistoryVersions()
+    {
+        var history = new ScriptHistory("key A\r\nkey B\r\nkey C");
+        Assert(!history.CanUndo && !history.CanRedo && history.Undo() is null && history.Redo() is null, "A new history has nothing to undo.");
+        history.Record("key A\r\nkey B\r\nkey C");
+        Assert(!history.CanUndo, "The same text is not a change.");
+        history.Record("key A\r\nkey C", before: (1, 1), after: (1, 1));
+        history.Record("key A\r\nkey C\r\nwait 150\r\nwait 160");
+        Assert(history.Undo() is { FirstLine: 1, LastLine: 1 } && history.Text == "key A\r\nkey C", "Undo of typed lines.");
+        Assert(history.Redo() is { FirstLine: 2, LastLine: 3 } && !history.CanRedo, "Redo shows the typed lines.");
+        history.Undo();
+        Assert(history.Undo() is { FirstLine: 1, LastLine: 1 } && history.Text == "key A\r\nkey B\r\nkey C" && !history.CanUndo,
+            "Undo selects the step that returned.");
+        history.Record("key Z");
+        Assert(history.CanUndo && !history.CanRedo, "A new change replaces the undone ones.");
+
+        // Any series of edits comes back step by step, also when neighbouring lines look alike.
+        string[] lines = ["key A", "key A", "key B", "wait 100", "wait 110", "", "    key A", "type \"😀\"", "type \"😁\"", "type \"🙀\""];
+        var random = new Random(26);
+        for (var run = 0; run < 300; run++)
+        {
+            var script = Enumerable.Range(0, random.Next(6)).Select(_ => lines[random.Next(lines.Length)]).ToList();
+            var versions = new List<string> { string.Join("\r\n", script) };
+            history = new ScriptHistory(versions[0]);
+            for (var step = 0; step < 25; step++)
+            {
+                var at = random.Next(script.Count + 1);
+                if (random.Next(3) == 0 && at < script.Count) script.RemoveRange(at, random.Next(1, script.Count - at + 1));
+                else if (random.Next(2) == 0 && at < script.Count) script[at] = lines[random.Next(lines.Length)];
+                else script.InsertRange(at, Enumerable.Range(0, random.Next(1, 4)).Select(_ => lines[random.Next(lines.Length)]));
+                var next = string.Join("\r\n", script);
+                if (next == versions[^1]) continue;
+                history.Record(next);
+                versions.Add(next);
+            }
+            var shown = versions[^1];
+            for (var index = versions.Count - 2; index >= 0; index--) Follow(history.Undo(), versions[index]);
+            Assert(!history.CanUndo && history.CanRedo == versions.Count > 1, "Everything is undone.");
+            for (var index = 1; index < versions.Count; index++) Follow(history.Redo(), versions[index]);
+            Assert(!history.CanRedo, "Everything is redone.");
+
+            // The same replacement in the text box must lead to the same text.
+            void Follow(ScriptEdit? edit, string expected)
+            {
+                Assert(edit is not null, "A step is missing.");
+                var removed = shown.Substring(edit!.Start, edit.Length);
+                foreach (var part in new[] { removed, edit.Text })
+                    Assert(part.Length == 0 || part[0] != '\n' && part[^1] != '\r' && !char.IsLowSurrogate(part[0]) && !char.IsHighSurrogate(part[^1]),
+                        $"“{part}” splits a character.");
+                shown = shown.Remove(edit.Start, edit.Length).Insert(edit.Start, edit.Text);
+                Assert(shown == expected && history.Text == expected, $"Got:\n{shown}\nExpected:\n{expected}");
+                Assert(edit.FirstLine <= edit.LastLine && edit.LastLine <= expected.Count(character => character == '\n'), $"Lines {edit.FirstLine}–{edit.LastLine}.");
+            }
+        }
+    }
+
+    private static void HistoryLimits()
+    {
+        var history = new ScriptHistory("key A");
+        history.Record("key A\r\nkey C", before: (0, 0), after: (1, 1));
+        history.Record("key A\r\nkey Ctrl+V", before: (1, 1), after: (1, 1));
+        history.Join();
+        Assert(history.Text == "key A\r\nkey Ctrl+V" && !history.CanRedo, history.Text);
+        Assert(history.Undo() is { FirstLine: 0, LastLine: 0 } && history.Text == "key A" && !history.CanUndo, "One step back removes the added step.");
+        Assert(history.Redo() is { FirstLine: 1, LastLine: 1 } && history.Text == "key A\r\nkey Ctrl+V", "One step forward brings it back filled in.");
+        history.Join();
+        Assert(history.CanUndo && history.Undo() is not null && history.Text == "key A", "A single change has nothing to join with.");
+
+        // Every one of these replaces the whole text: about half of the limit each.
+        history = new ScriptHistory(string.Empty);
+        for (var version = 'a'; version <= 'f'; version++) history.Record(new string(version, ScriptHistory.MaximumCharacters / 4));
+        var steps = 0;
+        while (history.Undo() is not null) steps++;
+        Assert(steps == 2 && history.Text[0] == 'd', $"{steps} steps back to “{history.Text[..1]}”.");
+        history.Record(new string('z', ScriptHistory.MaximumCharacters * 2));
+        Assert(history.Undo() is not null && history.Text[0] == 'd', "The last change can always be undone.");
+    }
+
+    private static void RenameCalls()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bench-macro-checks-" + Guid.NewGuid().ToString("N"));
+        var readOnly = Path.Combine(directory, "Main" + MacroLibrary.Extension);
+        try
+        {
+            var library = new MacroLibrary(directory);
+            library.Save("Farm", "wait 1s\ncall \"farm\"\n");
+            library.Save("Farm 2", "key B");
+            library.Save("Main", "# call \"Farm\"\r\nrepeat 2\r\n    CALL   farm   // twice\r\n    call \"Farm\"// again\r\nend\r\n" +
+                "type \"call Farm\"\r\ncall \"Farm 2\"\r\nrun Farm");
+            library.Save("Broken", "call \"Farm\" extra\r\ncall \"Farm\r\ncall Farm");
+            library.SetDisabled(["Main"]);
+            var untouched = File.GetLastWriteTimeUtc(Path.Combine(directory, "Farm 2" + MacroLibrary.Extension));
+
+            var (updated, failed) = library.Rename("Farm", "Ore #1 & 50%");
+            Assert(updated.Order().SequenceEqual(["Broken", "Main", "Ore #1 & 50%"]) && failed.Count == 0, string.Join(", ", updated));
+            Assert(library.Load("Ore #1 & 50%") == "wait 1s\ncall \"Ore #1 & 50%\"\n", library.Load("Ore #1 & 50%")!);
+            Assert(library.Load("Main") == "# call \"Farm\"\r\nrepeat 2\r\n    CALL   \"Ore #1 & 50%\"   // twice\r\n    call \"Ore #1 & 50%\"// again\r\nend\r\n" +
+                "type \"call Farm\"\r\ncall \"Farm 2\"\r\nrun \"Ore #1 & 50%\"", library.Load("Main")!);
+            Assert(library.Resolve("Main")!.Calls.Order().SequenceEqual(["Farm 2", "Ore #1 & 50%"]) && !library.IsEnabled("Main"),
+                "The updated macro must stay valid and switched off.");
+            Assert(library.Load("Broken") == "call \"Farm\" extra\r\ncall \"Farm\r\ncall \"Ore #1 & 50%\"", "Lines with errors stay as they are.");
+            Assert(File.GetLastWriteTimeUtc(Path.Combine(directory, "Farm 2" + MacroLibrary.Extension)) == untouched, "Other macros are not written.");
+
+            File.SetAttributes(readOnly, FileAttributes.ReadOnly);
+            (updated, failed) = library.Rename("Ore #1 & 50%", "Ore");
+            Assert(library.Exists("Ore") && !library.Exists("Ore #1 & 50%") && failed.SequenceEqual(["Main"]) && updated.Order().SequenceEqual(["Broken", "Ore"]),
+                "A macro that cannot be written is named and does not stop the rename.");
+            Assert(Directory.GetFiles(directory, "*.tmp").Length == 0, "No temporary files are left.");
+        }
+        finally
+        {
+            try { File.SetAttributes(readOnly, FileAttributes.Normal); } catch { }
+            try { Directory.Delete(directory, true); } catch { }
+        }
+    }
+
+    private static void DisabledMacros()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bench-macro-checks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var library = new MacroLibrary(directory);
+            library.Save("One", "key A");
+            library.Save("Two", "key B");
+            library.SetDisabled(["ONE", null, "Gone"]);
+            Assert(!library.IsEnabled("One") && library.IsEnabled("Two"), "Names are compared without case.");
+            Assert(library.List().SequenceEqual(["One", "Two"]) && library.Resolve("One") is not null,
+                "A macro that is off stays in the library and can be called.");
+            library.Rename("One", "Renamed");
+            Assert(!library.IsEnabled("Renamed") && library.IsEnabled("One"), "The switch must follow a rename.");
+            library.Save("Renamed", "key C");
+            Assert(!library.IsEnabled("Renamed"), "Editing must not switch a macro on.");
+            library.SetDisabled(library.Disabled);
+            Assert(!library.IsEnabled("Renamed"), "Setting the same names must keep them.");
+            library.Delete("Renamed");
+            library.Save("Renamed", "key D");
+            library.Save("Gone", "key E");
+            Assert(library.IsEnabled("Renamed") && library.IsEnabled("Gone"), "A new macro starts switched on.");
+            library.SetDisabled(null);
+            Assert(library.Disabled.Count == 0, "Settings without the list switch nothing off.");
+        }
+        finally
+        {
+            try { Directory.Delete(directory, true); } catch { }
+        }
+    }
+
+    private static void LongNames()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bench-macro-checks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var library = new MacroLibrary(directory);
+            for (var length = 50; length <= 62; length++)
+            {
+                var name = MacroLibrary.Clean(new string((char)('A' + length - 50), length));
+                for (var copy = 0; copy < 12; copy++) library.Save(library.UniqueName(name), "key A");
+            }
+            Assert(library.List().Count == 13 * 12, $"Saved {library.List().Count} macros.");
+            foreach (var awkward in new[] { "a . .", " . ", "...", "a/b?", new string('x', 59) + ". y", new string('x', 58) + "  .y", "\t", null })
+                Assert(MacroLibrary.IsValidName(MacroLibrary.Clean(awkward)), $"Clean gave “{MacroLibrary.Clean(awkward)}”.");
         }
         finally
         {
@@ -756,11 +978,11 @@ internal static class MacroChecks
         };
         var plan = MacroPackage.PlanImport([
             new MacroPackageEntry("Main", "call \"Helper\"\r\n    CALL \"leaf\""),
-            new MacroPackageEntry("Helper", "call \"Main\""),
+            new MacroPackageEntry("Helper", "call \"Main\" // the one from this file"),
             new MacroPackageEntry("Leaf", "click 10 20\r\n")
         ], name => existing.GetValueOrDefault(name));
         Assert(plan[0].Status == MacroImportStatus.Renamed && plan[0].TargetName == "Main 3", $"{plan[0].Status} {plan[0].TargetName}");
-        Assert(plan[1].Status == MacroImportStatus.New && plan[1].Script == "call \"Main 3\"", plan[1].Script);
+        Assert(plan[1].Status == MacroImportStatus.New && plan[1].Script == "call \"Main 3\" // the one from this file", plan[1].Script);
         Assert(plan[2].Status == MacroImportStatus.AlreadyPresent, plan[2].Status.ToString());
         Assert(plan[0].Script == "call \"Helper\"\r\n    CALL \"leaf\"", plan[0].Script);
         Assert(plan.All(item => item.Errors.Count == 0), "Unexpected parse errors.");
@@ -772,6 +994,43 @@ internal static class MacroChecks
         Assert(risks.Count == 4, string.Join(" | ", risks));
         Assert(MacroPackage.UsesScreenCoordinates("repeat 2\r\nclick 5 5\r\nend") &&
                !MacroPackage.UsesScreenCoordinates("click\r\nmoverel 5 5\r\nkey A"), "Coordinate detection is wrong.");
+    }
+
+    private static void ImportRiskyKeys()
+    {
+        foreach (var script in new[] { "key Win+R", "hold Win+R 100", "key RWin+R", "down Win", "down RWin", "hold RWin 1s" })
+            Assert(MacroPackage.DescribeRisks([script]).Count == 1, $"“{script}” must be pointed out as a Windows shortcut.");
+        foreach (var script in new[] { "key Alt+F4", "key RAlt+F4", "hold Alt+F4 50" })
+            Assert(MacroPackage.DescribeRisks([script]).Count == 1, $"“{script}” must be pointed out as closing windows.");
+        Assert(MacroPackage.DescribeRisks(["key A\r\nhold Shift+W 1s\r\ndown Ctrl\r\nup Ctrl\r\nkey F4"]).Count == 0, "Ordinary keys are not risky.");
+    }
+
+    private static void ImportNumberedNames()
+    {
+        var mine = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Recording"] = "key Z" };
+        var plan = MacroPackage.PlanImport(
+            [new MacroPackageEntry("Recording", "call \"Recording 2\""), new MacroPackageEntry("Recording 2", "key A")], mine.GetValueOrDefault);
+        Assert(plan.Count == 2, $"Imported {plan.Count} of 2 macros.");
+        Assert(plan.Select(item => item.TargetName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2, "Two macros got one name.");
+        var second = plan.Single(item => item.SourceName == "Recording 2");
+        Assert(plan.Single(item => item.SourceName == "Recording").Script == $"call \"{second.TargetName}\"", "The call must reach the second macro.");
+    }
+
+    private static void ImportLongNames()
+    {
+        for (var length = 55; length <= 60; length++)
+        {
+            var name = new string('n', length);
+            var mine = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [name] = "key Z" };
+            for (var copy = 0; copy < 12; copy++)
+            {
+                var script = $"key A x{copy + 2}";
+                var plan = Task.Run(() => MacroPackage.PlanImport([new MacroPackageEntry(name, script)], mine.GetValueOrDefault));
+                Assert(plan.Wait(TimeSpan.FromSeconds(2)), $"No free name was found for a name of {length} characters.");
+                var item = plan.Result.Single();
+                Assert(MacroLibrary.IsValidName(item.TargetName) && mine.TryAdd(item.TargetName, script), $"“{item.TargetName}” is not a free valid name.");
+            }
+        }
     }
 
     // ----- helpers -----

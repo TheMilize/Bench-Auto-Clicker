@@ -64,6 +64,8 @@ internal sealed partial class MainForm : BufferedForm
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
     private string? _completionMessage;
     private bool _sessionActive;
+    private bool _settingsEnabled = true;
+    private bool _messageOpen;
     private int _runGeneration;
     private ClickConfiguration? _sessionConfiguration;
     private bool _engineStartedForSession;
@@ -117,6 +119,7 @@ internal sealed partial class MainForm : BufferedForm
         _macroLibrary = persistSettings
             ? new MacroLibrary()
             : new MacroLibrary(Path.Combine(Path.GetTempPath(), "BenchAutoClicker-checks", Environment.ProcessId.ToString(), "Macros"));
+        _macroLibrary.SetDisabled(_preferences.DisabledMacros);
         if (persistSettings) _macroLibrary.SeedIfEmpty();
         _macroLibrary.NameChanged += MacroNameChanged;
         _speedCps = CreateNumber(0.2m, 50, 5, 0.2m, 1, " CPS");
@@ -879,7 +882,7 @@ internal sealed partial class MainForm : BufferedForm
 
     private async Task ToggleRunningAsync()
     {
-        if (_closing || _preferencesOpen || _hotkeysSuspended)
+        if (_closing || _preferencesOpen || _hotkeysSuspended || _messageOpen)
         {
             return;
         }
@@ -922,7 +925,6 @@ internal sealed partial class MainForm : BufferedForm
             return;
         }
 
-        SavePreferences();
         Interlocked.Increment(ref _runGeneration);
         _sessionConfiguration = configuration;
         _sessionMacro = configuration.Mode == ClickMode.Macro ? binding?.Macro ?? SelectedMacroName : null;
@@ -937,11 +939,11 @@ internal sealed partial class MainForm : BufferedForm
         _sessionTime.Text = "00:00 · 0 CPS";
         _helperLabel.ForeColor = Theme.Muted;
         ResetMacroProgress();
-        ToggleSettings(false);
-        _startButton.ApplyState(true);
 
         // A macro's own key is pressed in the target window: there is nothing to switch to.
         var delaySeconds = binding is null ? (int)_startDelay.Value : 0;
+        // Locking the controls takes about 40 ms. Without a countdown the first action does not wait for it.
+        if (delaySeconds > 0) LockSettings();
         _countdownCancellation = new CancellationTokenSource();
         var countdownToken = _countdownCancellation.Token;
         try
@@ -969,6 +971,7 @@ internal sealed partial class MainForm : BufferedForm
                 _countdownCancellation.Dispose();
                 _countdownCancellation = null;
             }
+            if (delaySeconds == 0) LockSettings();
             _nextEventAt = null;
             _nextEventCaption = string.Empty;
 
@@ -1017,8 +1020,15 @@ internal sealed partial class MainForm : BufferedForm
             ToggleSettings(true);
             _startButton.ApplyState(false);
             SetRunState(AppRunState.Stopped);
-            MessageBox.Show(exception.Message, "Bench Auto Clicker", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowMessage(exception.Message, "Bench Auto Clicker", MessageBoxIcon.Error);
         }
+    }
+
+    private void LockSettings()
+    {
+        SavePreferences();
+        ToggleSettings(false);
+        _startButton.ApplyState(true);
     }
 
     private async Task StopAllAsync(string message)
@@ -1181,7 +1191,7 @@ internal sealed partial class MainForm : BufferedForm
             ? AppStrings.Format("Точка X {0}, Y {1}. F7 — выбрать заново.", "Point X {0}, Y {1}. F7 saves a new point.", saved.X, saved.Y)
             : AppStrings.T("Точка не задана: центр экрана под курсором. F7 — сохранить точку."));
         _captureButton.ForeColor = _fixedPoint is null ? Theme.AccentText : Theme.Green;
-        _resetPointButton.Enabled = !IsBusy && _fixedPoint is not null && _selectedMode != ClickMode.Macro;
+        _resetPointButton.Enabled = _settingsEnabled && _fixedPoint is not null && _selectedMode != ClickMode.Macro;
     }
 
     private void ResetPoint()
@@ -1263,7 +1273,7 @@ internal sealed partial class MainForm : BufferedForm
         {
             _completionMessage = AppStrings.T("Остановлено: ошибка ввода");
             _nextEventLabel.Text = AppStrings.T("Работа остановлена из-за ошибки");
-            MessageBox.Show(exception.Message, "Bench Auto Clicker", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowMessage(exception.Message, "Bench Auto Clicker", MessageBoxIcon.Error);
         });
     }
 
@@ -1395,6 +1405,7 @@ internal sealed partial class MainForm : BufferedForm
 
     private void ToggleSettings(bool enabled)
     {
+        _settingsEnabled = enabled;
         foreach (var modeButton in _modeButtons)
         {
             modeButton.Enabled = enabled;
@@ -1445,6 +1456,7 @@ internal sealed partial class MainForm : BufferedForm
         _preferences.MaxDurationSeconds = (double)_maxDuration.Value;
         _preferences.AlwaysOnTop = _alwaysOnTop.Checked;
         _preferences.SelectedMacro = SelectedMacroName ?? _preferences.SelectedMacro;
+        _preferences.DisabledMacros = _macroLibrary.Disabled.Order(StringComparer.OrdinalIgnoreCase).ToList();
         _preferences.MacroRepeat = (int)_macroRepeat.Value;
         _preferences.MacroSpeedPercent = (int)_macroSpeed.Value;
         _preferences.MacroHumanizePercent = (int)_macroHumanize.Value;
@@ -1921,9 +1933,20 @@ internal sealed partial class MainForm : BufferedForm
     private int ScaleLogical(int logicalValue) =>
         (int)Math.Ceiling(logicalValue * (DeviceDpi / 96F));
 
-    private void ShowValidation(string text)
+    private void ShowValidation(string text) => ShowMessage(text, AppStrings.T("Проверьте настройки"), MessageBoxIcon.Warning);
+
+    /// <summary>Until the message is closed the shortcuts are ignored: every press would queue another one.</summary>
+    private void ShowMessage(string text, string title, MessageBoxIcon icon)
     {
-        MessageBox.Show(text, AppStrings.T("Проверьте настройки"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        _messageOpen = true;
+        try
+        {
+            MessageBox.Show(text, title, MessageBoxButtons.OK, icon);
+        }
+        finally
+        {
+            _messageOpen = false;
+        }
     }
 
     private RoundedButton CreateModeButton(string text, ClickMode mode)

@@ -111,6 +111,8 @@ internal sealed class ClickEngine : IAsyncDisposable
 
     private async Task RunAsync(ClickConfiguration configuration, Session session, CancellationToken cancellationToken)
     {
+        // Seconds of random waiting do not need exact timers; clicks at a given rate and macros do.
+        using var fineTimers = configuration.Mode == ClickMode.RandomInterval ? null : NativeInterop.UseFineTimers();
         try
         {
             var reason = configuration.Mode switch
@@ -140,20 +142,15 @@ internal sealed class ClickEngine : IAsyncDisposable
     private async Task<SessionEndReason> RunSpeedAsync(
         ClickConfiguration configuration, Session session, CancellationToken token)
     {
-        var interval = ScheduleMath.IntervalFromMilliseconds(configuration.SpeedIntervalMilliseconds);
+        var cadence = new Cadence(_timeProvider, ScheduleMath.IntervalFromMilliseconds(configuration.SpeedIntervalMilliseconds));
         while (true)
         {
-            var startedAt = _timeProvider.GetTimestamp();
+            cadence.ClickStarts();
             if (PerformClick(configuration, session, token) is { } reason)
             {
                 return reason;
             }
-
-            var elapsed = _timeProvider.GetElapsedTime(startedAt);
-            // Maintain cadence under normal load. An overrun starts a fresh interval;
-            // it must never create back-to-back catch-up clicks after a stall.
-            var wait = elapsed < interval ? interval - elapsed : interval;
-            await DelayAsync(wait, configuration, session, token).ConfigureAwait(false);
+            await DelayAsync(cadence.WaitForNext(), configuration, session, token).ConfigureAwait(false);
         }
     }
 
@@ -180,18 +177,17 @@ internal sealed class ClickEngine : IAsyncDisposable
         var pause = TimeSpan.FromSeconds(configuration.BurstPauseSeconds);
         while (true)
         {
+            var cadence = new Cadence(_timeProvider, interval);
             for (var click = 0; click < configuration.BurstClickCount; click++)
             {
-                var startedAt = _timeProvider.GetTimestamp();
+                cadence.ClickStarts();
                 if (PerformClick(configuration, session, token) is { } reason)
                 {
                     return reason;
                 }
                 if (click + 1 < configuration.BurstClickCount)
                 {
-                    var elapsed = _timeProvider.GetElapsedTime(startedAt);
-                    var wait = elapsed < interval ? interval - elapsed : interval;
-                    await DelayAsync(wait, configuration, session, token).ConfigureAwait(false);
+                    await DelayAsync(cadence.WaitForNext(), configuration, session, token).ConfigureAwait(false);
                 }
             }
 
@@ -346,6 +342,33 @@ internal sealed class ClickEngine : IAsyncDisposable
             _cancellation?.Dispose();
             _cancellation = null;
             _worker = null;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the average rate exact: a click that comes a little late shortens the wait for the next one.
+    /// Two clicks are never closer than half an interval, and a stall of a whole interval or more
+    /// starts afresh, so there are no back-to-back clicks to catch up.
+    /// </summary>
+    private sealed class Cadence(TimeProvider time, TimeSpan interval)
+    {
+        private readonly long _origin = time.GetTimestamp();
+        private TimeSpan _due;
+
+        /// <summary>Call right before a click: plans the one after it.</summary>
+        public void ClickStarts()
+        {
+            var now = time.GetElapsedTime(_origin);
+            var next = _due + interval;
+            var earliest = now + (now - _due < interval ? interval / 2 : interval);
+            _due = next > earliest ? next : earliest;
+        }
+
+        public TimeSpan WaitForNext()
+        {
+            var now = time.GetElapsedTime(_origin);
+            if (now >= _due) _due = now + interval; // The click itself took longer than the interval.
+            return _due - now;
         }
     }
 

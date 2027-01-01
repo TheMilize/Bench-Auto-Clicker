@@ -188,6 +188,8 @@ internal static class Program
                     await MacroEditorChecks.RunAsync(folder, report, CheckVisible);
                     MaintenanceChecks.Run(folder, report, CheckVisible);
                     await MaintenanceChecks.RunFlowAsync(form, report);
+                    await MaintenanceChecks.RunUpdateAsync(folder, report);
+                    await TrayMacroChecks.RunAsync(form, folder, report);
                     await WindowsFeatureChecks.RunAsync(form, folder, report, CheckVisible);
                 }
                 Console.WriteLine(string.Join(Environment.NewLine, report));

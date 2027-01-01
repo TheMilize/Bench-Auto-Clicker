@@ -58,6 +58,18 @@ internal readonly record struct HotkeyGesture(uint Modifiers, Keys Key)
         return true;
     }
 
+    /// <summary>Reads a macro's own key and says why it can never be one, whatever else is assigned.</summary>
+    public static bool TryParseMacroKey(string? value, out HotkeyGesture gesture, out string error)
+    {
+        error = string.Empty;
+        if (!TryParse(value, out gesture, allowPlain: true))
+            error = AppStrings.T("Эту клавишу назначить нельзя. Выберите другую.", "This key cannot be assigned. Choose another one.");
+        else if (gesture.IsReserved || gesture == new HotkeyGesture(0, Keys.F8))
+            error = AppStrings.T($"{gesture} занято самим приложением (точка, запись или аварийный стоп).",
+                $"{gesture} is used by the app itself (point, recording or emergency stop).");
+        return error.Length == 0;
+    }
+
     public bool Matches(Keys keyData) => TryFromKeys(keyData, out var candidate, out _, allowPlain: true) && this == candidate;
 
     /// <summary>An ordinary typing key: taking it globally means it cannot be typed.</summary>

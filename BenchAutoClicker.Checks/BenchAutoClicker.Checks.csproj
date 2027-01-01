@@ -18,6 +18,7 @@
     <Compile Include="..\BenchAutoClicker\Macros\MacroLibrary.cs" Link="Macros\MacroLibrary.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\MacroPackage.cs" Link="Macros\MacroPackage.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\MacroSteps.cs" Link="Macros\MacroSteps.cs" />
+    <Compile Include="..\BenchAutoClicker\Macros\ScriptHistory.cs" Link="Macros\ScriptHistory.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\NativeMacroInput.cs" Link="Macros\NativeMacroInput.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\CursorLock.cs" Link="Macros\CursorLock.cs" />
     <Compile Include="..\BenchAutoClicker\Macros\UserMouse.cs" Link="Macros\UserMouse.cs" />

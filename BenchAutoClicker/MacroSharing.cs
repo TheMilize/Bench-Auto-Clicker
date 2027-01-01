@@ -151,6 +151,7 @@ internal sealed class MacroImportForm : Form
     public MacroImportForm(IReadOnlyList<MacroImportItem> items, Size? screen)
     {
         _items = items;
+        SuspendLayout(); // Scaled as a whole at the end, not while it is still empty.
         Text = AppStrings.T("Добавить макрос", "Add a macro");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -185,11 +186,10 @@ internal sealed class MacroImportForm : Form
         layout.Controls.Add(title, 0, 0);
         layout.SetColumnSpan(title, 2);
 
-        _list = new ListBox
+        _list = new RowListBox(44)
         {
-            Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Theme.Card, ForeColor = Theme.Text,
-            IntegralHeight = false, Margin = new Padding(0, 0, 10, 0), Font = new Font("Segoe UI", 9.2F),
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 44
+            Dock = DockStyle.Fill, BackColor = Theme.Card, ForeColor = Theme.Text,
+            Margin = new Padding(0, 0, 10, 0), Font = new Font("Segoe UI", 9.2F)
         };
         foreach (var item in items) _list.Items.Add(item.TargetName);
         _list.DrawItem += DrawItem;
@@ -240,22 +240,15 @@ internal sealed class MacroImportForm : Form
         AcceptButton = add;
         CancelButton = cancel;
         if (_list.Items.Count > 0) _list.SelectedIndex = 0;
+        ResumeLayout(true);
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         NativeInterop.ApplyWindowFrame(Handle, Theme.IsDark && !Theme.HighContrast);
-        _list.ItemHeight = Math.Min(255, LogicalToDeviceUnits(44));
-        if (Theme.IsDark && !Theme.HighContrast)
-        {
-            _ = SetWindowTheme(_preview.Handle, "DarkMode_Explorer", null);
-            _ = SetWindowTheme(_list.Handle, "DarkMode_Explorer", null);
-        }
+        Theme.ApplyScrollBars(_preview, _list);
     }
-
-    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern int SetWindowTheme(IntPtr window, string? subApplication, string? idList);
 
     private void DrawItem(object? sender, DrawItemEventArgs e)
     {
@@ -277,7 +270,7 @@ internal sealed class MacroImportForm : Form
             _ when item.Errors.Count > 0 => (AppStrings.T("новый · есть ошибки", "new · has errors"), Theme.Red),
             _ => (AppStrings.T("новый", "new"), Theme.Green)
         };
-        using var small = new Font(_list.Font.FontFamily, 8F);
+        using var small = Theme.DrawingFont(_list, "Segoe UI", 8F);
         TextRenderer.DrawText(e.Graphics, status, small, statusBounds, color, flags);
     }
 

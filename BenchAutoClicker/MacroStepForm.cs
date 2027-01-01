@@ -22,6 +22,7 @@ internal sealed class MacroStepForm : Form
     public MacroStepForm(string line, string heading)
     {
         _template = MacroSteps.Template(line);
+        SuspendLayout(); // Scaled as a whole at the end, not while it is still empty.
         Text = AppStrings.T("Шаг макроса", "Macro step");
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -102,6 +103,7 @@ internal sealed class MacroStepForm : Form
         CancelButton = cancel;
 
         ClientSize = new Size(560, height);
+        ResumeLayout(true);
         UpdatePreview(null, EventArgs.Empty);
     }
 

@@ -2,15 +2,94 @@ using BenchAutoClicker;
 using System.Reflection;
 using System.Text.Json;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 internal static class HotkeyChecks
 {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string? title);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>Closes the message boxes of this process, or presses the button with this number in them (7 is “No”).</summary>
+    internal static void CloseMessageBoxes(HashSet<IntPtr> seen, int button = 0)
+    {
+        const uint close = 0x10, command = 0x111; // WM_CLOSE, WM_COMMAND
+        for (var box = IntPtr.Zero; (box = FindWindowEx(IntPtr.Zero, box, "#32770", null)) != IntPtr.Zero;)
+        {
+            GetWindowThreadProcessId(box, out var processId);
+            if (processId != (uint)Environment.ProcessId) continue;
+            lock (seen) seen.Add(box);
+            PostMessage(box, button == 0 ? close : command, button, IntPtr.Zero);
+        }
+    }
+
     public static async Task RunAsync(MainForm main, string folder, List<string> report)
     {
         CheckModel();
         CheckRecorder();
         await CheckLifecycleAsync();
         await CheckMacroKeysAsync();
+        await CheckDisabledMacrosAsync();
+        await CheckStartAndEndAsync();
+
+        async Task CheckStartAndEndAsync()
+        {
+            var library = (MacroLibrary)Field("_macroLibrary");
+            var engine = (ClickEngine)Field("_engine");
+            var pointer = (Control)Field("_mouseAction");
+            var mode = (ClickMode)Field("_selectedMode");
+            library.Save("Long", "wait 1h");
+            library.Save("Short", "wait 20");
+            library.Save("Broken", "nonsense");
+            var runningWhenLocked = false;
+            void Locked(object? sender, EventArgs e) => runningWhenLocked |= !pointer.Enabled && engine.IsRunning;
+            static void FinishSlowly() => Thread.Sleep(200);
+            try
+            {
+                Call("SelectMode", ClickMode.Speed);
+                pointer.EnabledChanged += Locked;
+                await Run("Long");
+                Check(runningWhenLocked && !pointer.Enabled, "A macro key starts the macro first and locks the settings after that");
+                await (Task)Call("EmergencyStopAsync")!;
+
+                // Windows may pause the worker between its last event and the end of its task.
+                engine.Stopped += FinishSlowly;
+                await Run("Short");
+                await WaitForAsync(() => !engine.IsRunning);
+                await Task.Delay(50);
+                Check(pointer.Enabled, "The settings are available again even if the engine is slow to finish");
+                engine.Stopped -= FinishSlowly;
+
+                var boxes = new HashSet<IntPtr>();
+                using (var closer = new System.Threading.Timer(_ => CloseMessageBoxes(boxes), null, 300, 100))
+                {
+                    for (var press = 0; press < 3; press++) main.BeginInvoke(() => { _ = Run("Broken"); });
+                    await Task.Delay(1200);
+                }
+                Check(boxes.Count == 1, $"Pressing the key of a broken macro again does not queue more error messages: {boxes.Count}");
+
+                Check(Conflict("down Ctrl\ndown RShift\nkey F6") == "Ctrl+Shift+F6" && Conflict("down Shift\nrepeat 2\nkey Ctrl+F6\nend") == "Ctrl+Shift+F6" &&
+                    Conflict("down Ctrl\nkey C\nup Ctrl\nkey Shift+F6") is null && Conflict("down W\nkey Ctrl+Shift+A\nup W") is null,
+                    "Modifiers held by an earlier step count when a macro is checked for the app's own shortcuts");
+            }
+            finally
+            {
+                pointer.EnabledChanged -= Locked;
+                engine.Stopped -= FinishSlowly;
+                await (Task)Call("EmergencyStopAsync")!;
+                foreach (var name in new[] { "Long", "Short", "Broken" }) library.Delete(name);
+                Call("SelectMode", mode);
+            }
+
+            Task Run(string macro) => (Task)Call("RunBoundMacroAsync", new MacroBinding(macro, "Ctrl+Alt+Shift+F18"), default(HotkeyGesture))!;
+            string? Conflict(string script) => (string?)Call("FindHotkeyConflict", new[] { MacroParser.Parse(script).Program! }, Array.Empty<HotkeyGesture>());
+        }
 
         async Task CheckMacroKeysAsync()
         {
@@ -54,7 +133,7 @@ internal static class HotkeyChecks
                     "Macro shortcuts cannot take the app's own keys");
                 using (var occupied = ReservedShortcut.Create("Ctrl+Alt+Shift+F24"))
                     Check(Reject(new MacroBinding("Key one", "Ctrl+Alt+Shift+F24")), "An occupied macro shortcut is rejected");
-                Check(Call("CheckHotkeyAvailability", (HotkeySettings)Field("_hotkeys") with { Speed = firstKey }) is string,
+                Check(CheckHotkeys((HotkeySettings)Field("_hotkeys") with { Speed = firstKey }) is not null,
                     "App shortcuts cannot take a macro's key");
 
                 Check(HotkeyGesture.TryParse("G", out var plain, true) && plain.IsPlain && plain.ToString() == "G" &&
@@ -158,9 +237,132 @@ internal static class HotkeyChecks
                 return (bool)Call("DispatchHotkey", id, new IntPtr(((int)gesture.Key << 16) | (int)gesture.Modifiers))!;
             }
             bool Reject(params MacroBinding[] bindings) => Call("CheckMacroBindings", (IReadOnlyList<MacroBinding>)bindings) is string;
-            static IEnumerable<Control> Descendants(Control root) =>
-                root.Controls.Cast<Control>().SelectMany(child => Descendants(child).Prepend(child));
         }
+
+        async Task CheckDisabledMacrosAsync()
+        {
+            var library = (MacroLibrary)Field("_macroLibrary");
+            var preferences = (UserPreferences)Field("_preferences");
+            var engine = (ClickEngine)Field("_engine");
+            var select = (SelectBox)Field("_macroSelect");
+            const string firstKey = "Ctrl+Alt+Shift+F18", secondKey = "Ctrl+Alt+Shift+F19";
+            library.Save("Off A", "repeat\nwait 20\nend");
+            library.Save("Off B", "call \"Off A\"");
+            try
+            {
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [new MacroBinding("Off A", firstKey), new MacroBinding("Off B", secondKey, 0)];
+                Call("ResumeHotkeys");
+                Call("RefreshMacroList", "Off A");
+                Check(Names().SequenceEqual(["Off A", "Off B"]) && ReservedShortcut.TryCreate(firstKey) is null,
+                    "Enabled macros are listed and hold their shortcuts");
+
+                Apply(["off a"]);
+                Check(Names().SequenceEqual(["Off B"]) && (string?)Selected() == "Off B" && library.Exists("Off A"),
+                    "A macro switched off in settings leaves the start list but stays in the library");
+                using (var free = ReservedShortcut.TryCreate(firstKey))
+                    Check(free is not null && ((System.Collections.IDictionary)Field("_registeredHotkeys")).Contains(200),
+                        "Its shortcut is free for other apps while the other macro keeps its own");
+                Check(preferences.MacroBindings.Contains(new MacroBinding("Off A", firstKey)),
+                    "The shortcut stays assigned to the switched-off macro");
+
+                await (Task)Call("RunBoundMacroAsync", new MacroBinding("Off B", secondKey), default(HotkeyGesture))!;
+                await WaitForAsync(() => engine.IsRunning);
+                Check((string?)FieldOrNull("_sessionMacro") == "Off B", "A macro can still call one that is switched off");
+                await (Task)Call("EmergencyStopAsync")!;
+
+                var hotkeys = (HotkeySettings)Field("_hotkeys");
+                Check(CheckHotkeys(hotkeys with { Speed = firstKey }) is null,
+                    "The app may take the shortcut of a switched-off macro");
+                Check(CheckHotkeys(hotkeys with { Speed = firstKey }, []) is { } clash && clash.Contains("Off A", StringComparison.Ordinal),
+                    "Switching the macro on together with that shortcut is refused");
+                preferences.MacroBindings = [new MacroBinding("Off A", secondKey), new MacroBinding("Off B", secondKey, 0)];
+                Check(CheckHotkeys(hotkeys, []) is { } shared && shared.Contains("Off A", StringComparison.Ordinal) &&
+                    shared.Contains("Off B", StringComparison.Ordinal) && CheckHotkeys(hotkeys, ["Off B"]) is null &&
+                    CheckHotkeys(hotkeys, ["Off A"]) is null,
+                    "Two macros may share a shortcut only while one of them is off");
+
+                Apply(["Off A", "Off B"]);
+                Check(Selected() is null && select.Items.Count == 1 && ReservedShortcut.TryCreate(secondKey) is { } released && Release(released),
+                    "With every macro off the list says so and no macro shortcut is held");
+                Call("RefreshMacroList", "Off A");
+                Check(Selected() is null, "Selecting a switched-off macro does not bring it back");
+
+                foreach (var language in new[] { "en", "ru" })
+                {
+                    AppStrings.SetLanguage(language);
+                    using var dialog = new MacroKeysForm(["Off A", "Off B"], preferences.MacroBindings,
+                        list => (string?)Call("CheckMacroBindings", list), null, ["OFF A"]);
+                    Theme.ApplyTo(dialog);
+                    dialog.Show();
+                    Application.DoEvents();
+                    var switches = Descendants(dialog).OfType<ToggleSwitch>().ToArray();
+                    Check(switches.Length == 2 && switches.Count(item => item.Checked) == 1,
+                        $"The shortcut window shows which macros are off in {language}");
+                    using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+                    {
+                        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+                        bitmap.Save(Path.Combine(folder, $"macro-keys-off-{language}.png"));
+                    }
+                    var off = switches.Single(item => !item.Checked);
+                    off.Checked = true;
+                    Submit(dialog);
+                    Check(dialog.DialogResult == DialogResult.None, $"The shortcut window refuses one key for two active macros in {language}");
+                    off.Checked = false;
+                    Submit(dialog);
+                    Check(dialog.DialogResult == DialogResult.OK && dialog.Disabled.SequenceEqual(["Off A"]) && dialog.Result.Count == 2,
+                        $"The shortcut window keeps the key of a macro that is off in {language}");
+                }
+
+                using (var dialog = new PreferencesForm(new AppPreferences(preferences.Language, false, false, hotkeys, ["Off A"]),
+                    value => (string?)Call("CheckAppPreferences", value), [("Off A", secondKey), ("Off B", secondKey)]))
+                {
+                    dialog.Show();
+                    Application.DoEvents();
+                    var switches = Descendants(dialog).OfType<ToggleSwitch>().Where(item => item.Text.StartsWith("Off ", StringComparison.Ordinal)).ToArray();
+                    Check(switches.Length == 2 && !switches.Single(item => item.Text == "Off A").Checked, "Settings show a switch for every macro");
+                    switches.Single(item => item.Text == "Off B").Checked = false;
+                    Submit(dialog);
+                    Check(dialog.DialogResult == DialogResult.OK && dialog.Result.DisabledMacros!.Order().SequenceEqual(["Off A", "Off B"]),
+                        "Settings return the macros that were switched off");
+                }
+
+                library.Rename("Off A", "Off C");
+                library.Delete("Off B");
+                Check(library.Disabled.SequenceEqual(["Off C"]), "The switch follows a renamed macro and disappears with a deleted one");
+                var saved = JsonSerializer.Deserialize<UserPreferences>(JsonSerializer.Serialize(new UserPreferences { DisabledMacros = ["Off C"] }))!;
+                Check(saved.DisabledMacros!.SequenceEqual(["Off C"]) &&
+                    JsonSerializer.Deserialize<UserPreferences>("{\"DisabledMacros\":null}")!.DisabledMacros is null,
+                    "Switched-off macros survive saving");
+            }
+            finally
+            {
+                await (Task)Call("EmergencyStopAsync")!;
+                Call("SuspendHotkeys");
+                preferences.MacroBindings = [];
+                library.SetDisabled(null);
+                Call("ResumeHotkeys");
+                foreach (var name in new[] { "Off A", "Off B", "Off C" }) library.Delete(name);
+                main.SetLanguage(preferences.Language);
+            }
+
+            // The same steps as the settings window: shortcuts are paused while the change is applied.
+            void Apply(string[] disabled)
+            {
+                Call("SuspendHotkeys");
+                main.ApplyAppPreferences(new AppPreferences(preferences.Language, false, false, null, disabled));
+                Call("ResumeHotkeys");
+            }
+            IReadOnlyList<string> Names() => (IReadOnlyList<string>)Field("_macroNames");
+            object? Selected() => typeof(MainForm).GetProperty("SelectedMacroName", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(main);
+            static bool Release(IDisposable shortcut) { shortcut.Dispose(); return true; }
+            static void Submit(Form dialog) => dialog.GetType().GetMethod("Apply", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null);
+        }
+
+        string? CheckHotkeys(HotkeySettings hotkeys, string[]? disabled = null) =>
+            (string?)Call("CheckAppPreferences", new AppPreferences("system", false, false, hotkeys, disabled));
+        static IEnumerable<Control> Descendants(Control root) =>
+            root.Controls.Cast<Control>().SelectMany(child => Descendants(child).Prepend(child));
 
         void CheckModel()
         {
@@ -314,7 +516,7 @@ internal static class HotkeyChecks
                     Check(probe is null, "Failed registration really restores the previous native toggle binding");
                 }
                 var preview = custom with { Toggle = "Ctrl+Alt+Shift+F23" };
-                Check(Call("CheckHotkeyAvailability", preview) is null && (HotkeySettings)Field("_hotkeys") == custom,
+                Check(CheckHotkeys(preview) is null && (HotkeySettings)Field("_hotkeys") == custom,
                     "Shortcut availability preview leaves the active configuration unchanged");
                 using (var previewReleased = ReservedShortcut.Create(preview.Toggle))
                 {
@@ -358,7 +560,7 @@ internal static class HotkeyChecks
                     Call("ResumeHotkeys");
                     Check(!(bool)Field("_toggleHotKeyRegistered") && !Dispatch(1, custom.Toggle),
                         "An unavailable binding is honestly marked local and ignores global messages");
-                    Check(Call("CheckHotkeyAvailability", custom) is null,
+                    Check(CheckHotkeys(custom) is null,
                         "Unchanged shortcuts allow startup settings even when a shortcut is occupied");
                     main.ApplyAppPreferences(new AppPreferences(preferences.Language, true, false, custom));
                     Check(preferences.LaunchAtLogin && !(bool)Field("_toggleHotKeyRegistered"),

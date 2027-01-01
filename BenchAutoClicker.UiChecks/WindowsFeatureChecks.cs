@@ -130,8 +130,9 @@ internal static class WindowsFeatureChecks
             }
         }
 
+        var window = main.Handle;
         main.ApplyAppPreferences(new AppPreferences("en", false, true));
-        Check(!main.Visible && !main.ShowInTaskbar, "Tray mode hides the main window and taskbar entry");
+        Check(!main.Visible, "Tray mode hides the main window and its taskbar button");
         var controller = (TrayController)Field("_trayController");
         Check(controller.IsVisible, "Tray mode keeps the notification icon visible");
         typeof(MainForm).GetField("_fixedPoint", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -168,6 +169,7 @@ internal static class WindowsFeatureChecks
         }
         main.ShowMainSettings();
         Check(main.Visible && main.ShowInTaskbar, "Tray settings action restores the main window");
+        Check(main.Handle == window, "Going to the tray and back does not rebuild the window");
         main.Close();
         Check(!main.IsDisposed && !main.Visible && controller.IsVisible, "Closing main window returns to tray without exiting");
         main.ShowMainSettings();
@@ -198,7 +200,7 @@ internal static class WindowsFeatureChecks
         hidden.ConfigureShell(launchedAtLogin: true);
         hidden.Show();
         Application.DoEvents();
-        Check(!hidden.Visible && !hidden.ShowInTaskbar && !hiddenEngine.IsRunning,
+        Check(!hidden.Visible && !hiddenEngine.IsRunning,
             "Login launch in tray mode creates no main window and starts no clicks");
         hidden.ExitApplication();
         Check(hidden.IsDisposed && !hiddenEngine.IsRunning,

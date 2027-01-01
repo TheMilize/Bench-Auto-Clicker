@@ -88,16 +88,11 @@ internal sealed partial class MainForm
     }
 
     // The dialog probes availability without changing preferences or retaining registrations.
-    private string? CheckHotkeyAvailability(HotkeySettings settings)
+    private string? CheckAppPreferences(AppPreferences preferences)
     {
-        if (!settings.TryValidate(out var normalized, out var error)) return error;
+        if (!(preferences.Hotkeys ?? _hotkeys).TryValidate(out var normalized, out var error)) return error;
+        if (CheckMacroKeys(normalized, preferences.DisabledMacros ?? _macroLibrary.Disabled) is { } clash) return clash;
         if (normalized == _hotkeys) return null;
-        foreach (var (_, gesture) in UserHotkeys(normalized))
-        {
-            if (_macroHotkeys.FirstOrDefault(item => item.Gesture == gesture).Binding is { } binding)
-                return AppStrings.T($"{gesture} уже запускает макрос «{binding.Macro}».",
-                    $"{gesture} already starts the macro “{binding.Macro}”.");
-        }
         var probes = new List<int>();
         try
         {

@@ -119,8 +119,6 @@ internal sealed class MacroPlayer
     /// <summary>Runs every repetition and returns why the session ended.</summary>
     public async Task<SessionEndReason> RunAsync()
     {
-        // 1 ms timer resolution while a macro plays: smooth mouse paths and exact short pauses.
-        var fineTimer = TimeBeginPeriod(1) == 0;
         try
         {
             for (_iteration = 1; _options.Repeat == 0 || _iteration <= _options.Repeat; _iteration++)
@@ -140,7 +138,6 @@ internal sealed class MacroPlayer
         finally
         {
             ReleaseAll();
-            if (fineTimer) TimeEndPeriod(1);
         }
     }
 
@@ -552,12 +549,6 @@ internal sealed class MacroPlayer
         _heldButtons.Clear();
         _heldKeys.Clear();
     }
-
-    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
-    private static extern uint TimeBeginPeriod(uint milliseconds);
-
-    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
-    private static extern uint TimeEndPeriod(uint milliseconds);
 
     private sealed class BreakSignal : Exception;
 

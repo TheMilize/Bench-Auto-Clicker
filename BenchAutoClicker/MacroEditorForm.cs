@@ -24,7 +24,15 @@ internal sealed class MacroEditorForm : Form
     private readonly RoundedButton _viewSteps;
     private readonly RoundedButton _viewText;
     private readonly RoundedButton[] _stepActions;
+    private readonly RoundedButton _undoButton;
+    private readonly RoundedButton _redoButton;
+    /// <summary>Kept for every macro opened in this window: cutting in one and pasting into another can be undone in both.</summary>
+    private readonly Dictionary<string, ScriptHistory> _histories = new(StringComparer.OrdinalIgnoreCase);
+    private ScriptHistory _history = new(string.Empty);
+    private string _savedText = string.Empty;
     private IReadOnlyList<MacroStep> _stepItems = [];
+    /// <summary>The list is being changed by code: one update at the end instead of one per row.</summary>
+    private bool _updatingSteps;
     private int _hoveredStep = -1;
     /// <summary>The visual step list is the default; the choice is kept while the app runs.</summary>
     private static bool s_showSteps = true;
@@ -51,7 +59,7 @@ internal sealed class MacroEditorForm : Form
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(900, 620);
-        MinimumSize = new Size(720, 500);
+        MinimumSize = new Size(924, 500); // Every button of the toolbars stays visible.
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = true;
         MinimizeBox = true;
@@ -80,15 +88,11 @@ internal sealed class MacroEditorForm : Form
         for (var row = 0; row < 3; row++) libraryLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
         var libraryTitle = Label(AppStrings.T("Библиотека", "Library"), 10F, FontStyle.Bold, Theme.Text);
         libraryLayout.Controls.Add(libraryTitle, 0, 0);
-        _list = new ListBox
+        _list = new RowListBox(28)
         {
             Dock = DockStyle.Fill,
-            BorderStyle = BorderStyle.None,
             BackColor = Theme.Card,
             ForeColor = Theme.Text,
-            DrawMode = DrawMode.OwnerDrawFixed,
-            ItemHeight = 28,
-            IntegralHeight = false,
             Margin = new Padding(0, 4, 0, 6),
             Font = new Font("Segoe UI", 9.2F)
         };
@@ -117,14 +121,20 @@ internal sealed class MacroEditorForm : Form
         scriptLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
         root.Controls.Add(scriptLayout, 1, 0);
 
-        var header = Grid(4, 1, Theme.Window);
+        var header = Grid(6, 1, Theme.Window);
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         _nameLabel = Label(string.Empty, 13F, FontStyle.Bold, Theme.Text);
         _caret = Label(string.Empty, 8F, FontStyle.Regular, Theme.Muted);
         _caret.TextAlign = ContentAlignment.MiddleRight;
+        _undoButton = HistoryButton("\uE7A7", AppStrings.T("Отменить (Ctrl+Z)", "Undo (Ctrl+Z)"), Undo);
+        _redoButton = HistoryButton("\uE7A6", AppStrings.T("Вернуть (Ctrl+Y)", "Redo (Ctrl+Y)"), Redo);
+        _undoButton.Margin = new Padding(0, 2, 2, 2);
+        _redoButton.Margin = new Padding(2, 2, 10, 2);
         _viewSteps = Small(AppStrings.T("☰ Шаги", "☰ Steps"), (_, _) => ShowSteps(true));
         _viewText = Small(AppStrings.T("</> Текст", "</> Text"), (_, _) => ShowSteps(false));
         _viewSteps.Margin = new Padding(0, 2, 3, 2);
@@ -132,9 +142,11 @@ internal sealed class MacroEditorForm : Form
         _toolTip.SetToolTip(_viewSteps, AppStrings.T("Макрос списком понятных шагов", "The macro as a list of readable steps"));
         _toolTip.SetToolTip(_viewText, AppStrings.T("Макрос текстом — для быстрого ручного редактирования", "The macro as text, for quick manual editing"));
         header.Controls.Add(_nameLabel, 0, 0);
-        header.Controls.Add(_viewSteps, 1, 0);
-        header.Controls.Add(_viewText, 2, 0);
-        header.Controls.Add(_caret, 3, 0);
+        header.Controls.Add(_undoButton, 1, 0);
+        header.Controls.Add(_redoButton, 2, 0);
+        header.Controls.Add(_viewSteps, 3, 0);
+        header.Controls.Add(_viewText, 4, 0);
+        header.Controls.Add(_caret, 5, 0);
         scriptLayout.Controls.Add(header, 0, 0);
 
         var toolbar = Grid(5, 1, Theme.Window);
@@ -209,21 +221,22 @@ internal sealed class MacroEditorForm : Form
         editorCard.Controls.Add(_editor);
 
         // Visual step list over the same script.
-        _steps = new ListBox
+        _steps = new RowListBox(34)
         {
             Dock = DockStyle.Fill,
-            BorderStyle = BorderStyle.None,
             BackColor = Theme.Input,
             ForeColor = Theme.Text,
-            DrawMode = DrawMode.OwnerDrawFixed,
             SelectionMode = SelectionMode.MultiExtended,
-            ItemHeight = 34,
-            IntegralHeight = false,
             Font = new Font("Segoe UI", 9.4F),
             Margin = Padding.Empty
         };
         _steps.DrawItem += DrawStep;
-        _steps.SelectedIndexChanged += (_, _) => StepSelectionChanged();
+        _steps.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_updatingSteps) StepSelectionChanged();
+        };
+        // The native list would look for a row by its first letter, but it does not know the current texts.
+        _steps.KeyPress += (_, e) => e.Handled = true;
         _steps.DoubleClick += (_, _) => EditStep();
         _steps.KeyDown += StepsKeyDown;
         _steps.MouseMove += (_, e) =>
@@ -299,8 +312,8 @@ internal sealed class MacroEditorForm : Form
 
         // Bottom bar.
         var hint = Label(AppStrings.T(
-            "Ctrl+S — сохранить · F8 в любом окне — запись · Ctrl+C / Ctrl+V — копировать шаги",
-            "Ctrl+S saves · F8 in any window records · Ctrl+C / Ctrl+V copy steps"), 8F, FontStyle.Regular, Theme.Muted);
+            "Ctrl+S — сохранить · Ctrl+Z — отменить · F8 в любом окне — запись",
+            "Ctrl+S saves · Ctrl+Z undoes · F8 in any window records"), 8F, FontStyle.Regular, Theme.Muted);
         hint.Margin = new Padding(0, 10, 0, 0);
         root.Controls.Add(hint, 0, 1);
         var actions = Grid(3, 1, Theme.Window);
@@ -329,6 +342,7 @@ internal sealed class MacroEditorForm : Form
         _validateTimer.Tick += (_, _) =>
         {
             _validateTimer.Stop();
+            RecordChange();
             ValidateScript(showSuccess: true);
             if (s_showSteps) RefreshSteps(SelectedStepLine());
         };
@@ -354,20 +368,8 @@ internal sealed class MacroEditorForm : Form
     {
         base.OnHandleCreated(e);
         NativeInterop.ApplyWindowFrame(Handle, Theme.IsDark && !Theme.HighContrast);
-        // Owner-drawn item height is in device pixels and is not scaled automatically.
-        _list.ItemHeight = Math.Min(255, LogicalToDeviceUnits(28));
-        _steps.ItemHeight = Math.Min(255, LogicalToDeviceUnits(34));
-        if (Theme.IsDark && !Theme.HighContrast)
-        {
-            // Dark native scroll bars for the script and the lists.
-            _ = SetWindowTheme(_editor.Handle, "DarkMode_Explorer", null);
-            _ = SetWindowTheme(_list.Handle, "DarkMode_Explorer", null);
-            _ = SetWindowTheme(_steps.Handle, "DarkMode_Explorer", null);
-        }
+        Theme.ApplyScrollBars(_editor, _list, _steps);
     }
-
-    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern int SetWindowTheme(IntPtr window, string? subApplication, string? idList);
 
     protected override void OnShown(EventArgs e)
     {
@@ -449,6 +451,16 @@ internal sealed class MacroEditorForm : Form
             ValidateScript(showSuccess: true);
             return true;
         }
+        if (keyData == (Keys.Control | Keys.Z))
+        {
+            Undo();
+            return true;
+        }
+        if (keyData is (Keys.Control | Keys.Y) or (Keys.Control | Keys.Shift | Keys.Z))
+        {
+            Redo();
+            return true;
+        }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -518,15 +530,21 @@ internal sealed class MacroEditorForm : Form
 
     private void LoadMacro(string? name)
     {
+        _history.Record(_editor.Text); // The last words typed in the macro that is being left.
         _loading = true;
         try
         {
             _current = name;
             _editor.Text = name is null ? string.Empty : NormalizeNewLines(_library.Load(name) ?? string.Empty);
+            _savedText = _editor.Text;
+            if (!_histories.TryGetValue(name ?? string.Empty, out var history))
+                _histories[name ?? string.Empty] = history = new ScriptHistory(_savedText);
+            _history = history;
+            _history.Record(_savedText); // Differs after “don't save” and when a call followed a renamed macro.
             _editor.Enabled = name is not null;
             _editor.SelectionStart = 0;
             _nameLabel.Text = name ?? AppStrings.T("Создайте первый макрос", "Create your first macro");
-            SetDirty(false);
+            HistoryChanged();
         }
         finally
         {
@@ -552,7 +570,9 @@ internal sealed class MacroEditorForm : Form
     {
         if (_current is null || !ConfirmDiscard()) return;
         var name = _library.UniqueName(_current + AppStrings.T(" (копия)", " (copy)"));
-        if (TrySave(name, _editor.Text)) ReloadList(name);
+        if (!TrySave(name, _editor.Text)) return;
+        SetDirty(false);
+        ReloadList(name);
     }
 
     private void RenameMacro()
@@ -563,10 +583,19 @@ internal sealed class MacroEditorForm : Form
         try
         {
             if (_dirty) _library.Save(_current, _editor.Text);
-            _library.Rename(_current, name);
+            var (updated, failed) = _library.Rename(_current, name);
+            if (_histories.Remove(_current, out var history)) _histories[name] = history;
             SetDirty(false);
             _current = null;
             ReloadList(name);
+            if (updated.Count > 0)
+                SetStatus(AppStrings.Format("Переименовано. Вызов обновлён в макросах: {0}", "Renamed. The call was updated in: {0}",
+                    string.Join(", ", updated)), Theme.Green);
+            if (failed.Count > 0)
+                Error(AppStrings.Format(
+                    "Макрос переименован, но в этих макросах остался вызов старого имени, потому что файл не удалось сохранить: {0}.\n\nОткройте их и исправьте имя вручную.",
+                    "The macro was renamed, but these macros still call the old name because their files could not be saved: {0}.\n\nOpen them and correct the name by hand.",
+                    string.Join(", ", failed)));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -583,6 +612,7 @@ internal sealed class MacroEditorForm : Form
         try
         {
             _library.Delete(_current);
+            _histories.Remove(_current);
             SetDirty(false);
             _current = null;
             ReloadList(null);
@@ -634,6 +664,7 @@ internal sealed class MacroEditorForm : Form
         try
         {
             _library.Save(name, text);
+            if (name == _current) _savedText = text;
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -649,8 +680,8 @@ internal sealed class MacroEditorForm : Form
         var answer = MessageBox.Show(this,
             AppStrings.T($"Сохранить изменения в «{_current}»?", $"Save changes to “{_current}”?"),
             Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-        if (answer == DialogResult.Cancel) return false;
-        if (answer == DialogResult.Yes && !TrySave(_current, _editor.Text)) return false;
+        if (answer != DialogResult.Yes) return answer == DialogResult.No; // Still marked as changed while it stays open.
+        if (!TrySave(_current, _editor.Text)) return false;
         SetDirty(false);
         return true;
     }
@@ -660,6 +691,64 @@ internal sealed class MacroEditorForm : Form
         _dirty = dirty;
         if (_current is not null) _nameLabel.Text = dirty ? _current + " •" : _current;
         _saveButton.Enabled = _current is not null;
+    }
+
+    // ----- Undo and redo -----
+
+    /// <summary>
+    /// Adds what changed since the last call as one step back. Typing is recorded at its pauses,
+    /// every action with steps at once, together with the steps to select again.
+    /// </summary>
+    private void RecordChange((int First, int Last)? before = null, (int First, int Last)? after = null)
+    {
+        _history.Record(_editor.Text, before, after);
+        HistoryChanged();
+    }
+
+    private void HistoryChanged()
+    {
+        SetDirty(_current is not null && _history.Text != _savedText);
+        _undoButton.Enabled = _history.CanUndo;
+        _redoButton.Enabled = _history.CanRedo;
+    }
+
+    private void Undo()
+    {
+        RecordChange();
+        Replay(_history.Undo());
+    }
+
+    private void Redo()
+    {
+        RecordChange();
+        Replay(_history.Redo());
+    }
+
+    private void Replay(ScriptEdit? edit)
+    {
+        if (edit is null) return;
+        _loading = true;
+        try
+        {
+            // Only the changed part is replaced, so a long text stays where it was scrolled to.
+            _editor.Select(edit.Start, edit.Length);
+            _editor.SelectedText = edit.Text;
+        }
+        finally
+        {
+            _loading = false;
+        }
+        HistoryChanged();
+        if (s_showSteps)
+        {
+            ShowScript(edit.FirstLine, edit.LastLine);
+            return;
+        }
+        _validateTimer.Stop();
+        ValidateScript(showSuccess: true);
+        _editor.Focus();
+        _editor.ScrollToCaret();
+        UpdateCaret();
     }
 
     // ----- Editing -----
@@ -696,9 +785,13 @@ internal sealed class MacroEditorForm : Form
             if (newLines.Length == 0) return;
             var updated = MacroSteps.InsertAfter(MacroSteps.SplitLines(_editor.Text), InsertAnchor(), newLines, out var at);
             SetScript(updated, at);
-            if (editAfter && newLines.Length == 1) EditStep();
+            if (!editAfter || newLines.Length != 1) return;
+            var inserted = _history.Text;
+            EditStep();
+            if (_history.Text != inserted) _history.Join(); // Adding a step and filling it in is one action.
             return;
         }
+        RecordChange(); // What was typed before stays a step of its own.
         var start = _editor.SelectionStart;
         var lineStart = _editor.GetFirstCharIndexOfCurrentLine();
         var lineIndex = _editor.GetLineFromCharIndex(start);
@@ -719,6 +812,7 @@ internal sealed class MacroEditorForm : Form
             _editor.SelectionLength = currentLine.Length;
             _editor.SelectedText = indent + body;
         }
+        RecordChange();
         _editor.Focus();
         _editor.ScrollToCaret();
         UpdateCaret();
@@ -878,6 +972,7 @@ internal sealed class MacroEditorForm : Form
 
     private void ShowSteps(bool steps)
     {
+        RecordChange();
         var caretLine = _editor.GetLineFromCharIndex(_editor.SelectionStart);
         var selectedLine = SelectedStepLine();
         s_showSteps = steps;
@@ -903,38 +998,84 @@ internal sealed class MacroEditorForm : Form
         UpdateCaret();
     }
 
-    /// <summary>Rebuilds the step list from the script, keeping the step on <paramref name="line"/> selected.</summary>
+    /// <summary>
+    /// A row of the step list. Its text is read when it is needed, so an edit only changes the number of rows:
+    /// refilling the native list takes a second for a recorded mouse path of several thousand steps.
+    /// </summary>
+    private sealed class StepRow(MacroEditorForm editor, int index)
+    {
+        public override string ToString() => index < editor._stepItems.Count ? editor._stepItems[index].ToString() : string.Empty;
+    }
+
+    /// <summary>Shows the steps of the script, keeping the step on <paramref name="line"/> selected.</summary>
     private void RefreshSteps(int? line)
     {
         _stepItems = _current is null ? [] : MacroSteps.Build(_editor.Text);
-        _steps.BeginUpdate();
-        _steps.Items.Clear();
-        foreach (var step in _stepItems) _steps.Items.Add(step);
-        _steps.EndUpdate();
-        if (_stepItems.Count > 0)
+        UpdateSteps(() =>
         {
-            var target = line ?? 0;
-            var index = 0;
-            for (var item = 0; item < _stepItems.Count; item++)
-            {
-                if (_stepItems[item].Line > target) break;
-                index = item;
-            }
-            _steps.SelectedIndex = index;
-        }
+            var rows = _steps.Items;
+            if (rows.Count > _stepItems.Count * 2) rows.Clear();
+            while (rows.Count > _stepItems.Count) rows.RemoveAt(rows.Count - 1);
+            if (rows.Count < _stepItems.Count)
+                rows.AddRange(Enumerable.Range(rows.Count, _stepItems.Count - rows.Count).Select(index => (object)new StepRow(this, index)).ToArray());
+
+            var selected = 0;
+            for (var index = 0; index < _stepItems.Count && _stepItems[index].Line <= (line ?? 0); index++) selected = index;
+            if (_stepItems.Count > 0) SelectRows(selected, selected);
+        });
         _steps.Enabled = _current is not null;
         StepSelectionChanged();
     }
 
+    private void UpdateSteps(Action change)
+    {
+        _updatingSteps = true;
+        _steps.BeginUpdate();
+        try
+        {
+            change();
+        }
+        finally
+        {
+            _steps.EndUpdate();
+            _updatingSteps = false;
+        }
+    }
+
+    /// <summary>Selects only these rows, with one native call: SetSelected walks the whole list for every row.</summary>
+    private void SelectRows(int first, int last)
+    {
+        const int setSelection = 0x0185, selectRange = 0x0183; // LB_SETSEL, LB_SELITEMRANGEEX
+        if (_steps.IsHandleCreated)
+        {
+            _ = SendMessage(_steps.Handle, setSelection, 0, -1);
+            if (last > first) _ = SendMessage(_steps.Handle, selectRange, first, last);
+        }
+        else
+        {
+            _steps.ClearSelected(); // Before the window exists only the first step is ever selected.
+        }
+        if (last >= first) _steps.SetSelected(last, true); // Also makes Windows Forms read the selection again.
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
     private int? SelectedStepLine() =>
         _steps.SelectedIndex >= 0 && _steps.SelectedIndex < _stepItems.Count ? _stepItems[_steps.SelectedIndex].Line : null;
+
+    /// <summary>The script lines of the first and the last selected step; null when nothing is selected.</summary>
+    private (int First, int Last)? SelectedLines()
+    {
+        var rows = _steps.SelectedIndices; // In ascending order; going through all of them is slow in a long macro.
+        return rows.Count == 0 || rows[^1] >= _stepItems.Count ? null : (_stepItems[rows[0]].Line, _stepItems[rows[^1]].Line);
+    }
 
     /// <summary>The selected script lines, widened so blocks stay whole; null when nothing is selected.</summary>
     private (int First, int Last)? SelectedSpan()
     {
-        var indices = _steps.SelectedIndices.Cast<int>().Where(index => index < _stepItems.Count).ToArray();
-        if (indices.Length == 0) return null;
-        var span = MacroSteps.Span(ScriptLines(), _stepItems[indices.Min()].Line, _stepItems[indices.Max()].Line);
+        if (SelectedLines() is not var (first, last)) return null;
+        var span = MacroSteps.Span(ScriptLines(), first, last);
         return span.Last < span.First ? null : span;
     }
 
@@ -944,18 +1085,17 @@ internal sealed class MacroEditorForm : Form
 
     private void SelectLines(int first, int last)
     {
-        _steps.BeginUpdate();
-        _steps.ClearSelected();
-        var firstItem = -1;
-        for (var index = 0; index < _stepItems.Count; index++)
+        var firstRow = 0;
+        while (firstRow < _stepItems.Count && _stepItems[firstRow].Line < first) firstRow++;
+        var lastRow = firstRow - 1;
+        while (lastRow + 1 < _stepItems.Count && _stepItems[lastRow + 1].Line <= last) lastRow++;
+        if (lastRow < firstRow) return; // Empty lines have no steps.
+        UpdateSteps(() =>
         {
-            if (_stepItems[index].Line < first || _stepItems[index].Line > last) continue;
-            _steps.SetSelected(index, true);
-            if (firstItem < 0) firstItem = index;
-        }
-        _steps.EndUpdate();
-        if (firstItem >= 0 && (firstItem < _steps.TopIndex || firstItem >= _steps.TopIndex + Math.Max(1, _steps.ClientSize.Height / _steps.ItemHeight)))
-            _steps.TopIndex = Math.Max(0, firstItem - 1);
+            SelectRows(firstRow, lastRow);
+            if (firstRow < _steps.TopIndex || firstRow >= _steps.TopIndex + Math.Max(1, _steps.ClientSize.Height / _steps.ItemHeight))
+                _steps.TopIndex = Math.Max(0, firstRow - 1);
+        });
         StepSelectionChanged();
     }
 
@@ -1035,9 +1175,18 @@ internal sealed class MacroEditorForm : Form
 
     private void SetScript(IReadOnlyList<string> lines, int? first, int? last)
     {
+        var selected = SelectedLines();
         _editor.Text = string.Join("\r\n", lines);
+        RecordChange(selected, first is { } start ? (start, last ?? start) : null);
+        ShowScript(first, last);
+    }
+
+    private void ShowScript(int? first, int? last)
+    {
         RefreshSteps(first);
         if (first is { } from && last is { } to && to > from) SelectLines(from, to);
+        // Everything is up to date: the delayed refresh after typing would reduce the selection to one step.
+        _validateTimer.Stop();
         ValidateScript(showSuccess: true);
         _steps.Focus();
     }
@@ -1080,6 +1229,7 @@ internal sealed class MacroEditorForm : Form
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
         RemoveLines(lines, first, last);
+        if (_errorLine == 0) SetStatus(AppStrings.T("Удалено. Вернуть — Ctrl+Z.", "Deleted. Ctrl+Z brings it back."), Theme.Green);
     }
 
     private void RemoveLines(string[] lines, int first, int last)
@@ -1215,15 +1365,20 @@ internal sealed class MacroEditorForm : Form
         var paste = Item(AppStrings.T("Вставить", "Paste"), "Ctrl+V", PasteSteps);
         var duplicate = Item(AppStrings.T("Дублировать", "Duplicate"), "Ctrl+D", DuplicateStep);
         var delete = Item(AppStrings.T("Удалить", "Delete"), "Del", DeleteStep);
+        var undo = Item(AppStrings.T("Отменить", "Undo"), "Ctrl+Z", Undo);
+        var redo = Item(AppStrings.T("Вернуть", "Redo"), "Ctrl+Y", Redo);
         var all = Item(AppStrings.T("Выделить все шаги", "Select all steps"), "Ctrl+A", SelectAllSteps);
         var macros = new ToolStripMenuItem(AppStrings.T("Вставить другой макрос", "Insert another macro")) { ForeColor = Theme.Text };
-        menu.Items.AddRange([edit, new ToolStripSeparator(), copy, cut, paste, duplicate, delete, new ToolStripSeparator(), all, macros]);
+        menu.Items.AddRange([edit, new ToolStripSeparator(), copy, cut, paste, duplicate, delete, new ToolStripSeparator(),
+            undo, redo, new ToolStripSeparator(), all, macros]);
         menu.Opening += (_, _) =>
         {
             var has = _current is not null && _steps.SelectedIndices.Count > 0;
             edit.Enabled = has && _steps.SelectedIndices.Count == 1;
             copy.Enabled = cut.Enabled = duplicate.Enabled = delete.Enabled = has;
             paste.Enabled = _current is not null && SafeContainsText();
+            undo.Enabled = _history.CanUndo;
+            redo.Enabled = _history.CanRedo;
             all.Enabled = _stepItems.Count > 0;
             FillMacroMenu(macros);
         };
@@ -1357,7 +1512,7 @@ internal sealed class MacroEditorForm : Form
         const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
         var numberWidth = LogicalToDeviceUnits(34);
         var indent = LogicalToDeviceUnits(20);
-        using var small = new Font("Segoe UI", 7.6F);
+        using var small = Theme.DrawingFont(_steps, "Segoe UI", 7.6F);
         TextRenderer.DrawText(graphics, (step.Line + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), small,
             new Rectangle(e.Bounds.Left, e.Bounds.Top, numberWidth - LogicalToDeviceUnits(6), e.Bounds.Height),
             step.Error is null ? Theme.Subtle : Theme.Red, flags | TextFormatFlags.Right);
@@ -1383,7 +1538,7 @@ internal sealed class MacroEditorForm : Form
         var right = e.Bounds.Right - LogicalToDeviceUnits(8);
         if (step.Kind is MacroStepKind.End or MacroStepKind.Comment)
         {
-            using var font = new Font("Segoe UI", 8.6F, step.Kind == MacroStepKind.Comment ? FontStyle.Italic : FontStyle.Regular);
+            using var font = Theme.DrawingFont(_steps, "Segoe UI", 8.6F, step.Kind == MacroStepKind.Comment ? FontStyle.Italic : FontStyle.Regular);
             var text = step.Kind == MacroStepKind.Comment ? "# " + step.Title : "└ " + step.Title;
             TextRenderer.DrawText(graphics, text, font, Rectangle.FromLTRB(left + LogicalToDeviceUnits(4), e.Bounds.Top, right, e.Bounds.Bottom),
                 Theme.Muted, flags);
@@ -1397,7 +1552,7 @@ internal sealed class MacroEditorForm : Form
         {
             graphics.FillPath(fill, path);
         }
-        using (var glyph = new Font("Segoe MDL2 Assets", 9.5F))
+        using (var glyph = Theme.DrawingFont(_steps, "Segoe MDL2 Assets", 9.5F))
         {
             TextRenderer.DrawText(graphics, StepGlyph(step), glyph, badge, color,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
@@ -1406,7 +1561,7 @@ internal sealed class MacroEditorForm : Form
         var detailWidth = 0;
         if (step.Detail.Length > 0)
         {
-            using var detailFont = new Font("Segoe UI", 8.6F);
+            using var detailFont = Theme.DrawingFont(_steps, "Segoe UI", 8.6F);
             detailWidth = Math.Min(LogicalToDeviceUnits(160), TextRenderer.MeasureText(step.Detail, detailFont).Width);
             var detailBounds = Rectangle.FromLTRB(right - detailWidth, e.Bounds.Top, right, e.Bounds.Bottom);
             TextRenderer.DrawText(graphics, step.Detail, detailFont, detailBounds,
@@ -1414,7 +1569,7 @@ internal sealed class MacroEditorForm : Form
         }
         var titleBounds = Rectangle.FromLTRB(badge.Right + LogicalToDeviceUnits(9), e.Bounds.Top,
             right - detailWidth - LogicalToDeviceUnits(10), e.Bounds.Bottom);
-        using var titleFont = new Font("Segoe UI", 9.4F, step.Kind is MacroStepKind.Flow or MacroStepKind.Condition ? FontStyle.Bold : FontStyle.Regular);
+        using var titleFont = Theme.DrawingFont(_steps, "Segoe UI", 9.4F, step.Kind is MacroStepKind.Flow or MacroStepKind.Condition ? FontStyle.Bold : FontStyle.Regular);
         TextRenderer.DrawText(graphics, step.Title, titleFont, titleBounds,
             step.Error is not null ? Theme.Red : Theme.Text, flags);
     }
@@ -1552,8 +1707,6 @@ internal sealed class MacroEditorForm : Form
             Icon = BrandAssets.LoadIcon(),
             ShowInTaskbar = false,
             MinimizeBox = false,
-            AutoScaleDimensions = new SizeF(96, 96),
-            AutoScaleMode = AutoScaleMode.Dpi,
             Padding = new Padding(12)
         };
         var text = new TextBox
@@ -1569,9 +1722,20 @@ internal sealed class MacroEditorForm : Form
             Text = NormalizeNewLines(MacroHelp.Text)
         };
         help.Controls.Add(text);
+        ScaleToScreen(help);
+        text.HandleCreated += (_, _) => Theme.ApplyScrollBars(text);
         help.HandleCreated += (_, _) => NativeInterop.ApplyWindowFrame(help.Handle, Theme.IsDark && !Theme.HighContrast);
         help.Shown += (_, _) => text.Select(0, 0);
         help.ShowDialog(this);
+    }
+
+    /// <summary>For a window whose sizes are written for 100%. Called with its contents, or only the empty window would grow.</summary>
+    private static void ScaleToScreen(Form window)
+    {
+        window.SuspendLayout();
+        window.AutoScaleDimensions = new SizeF(96, 96);
+        window.AutoScaleMode = AutoScaleMode.Dpi;
+        window.ResumeLayout(true);
     }
 
     private string? Prompt(string caption, string value)
@@ -1587,8 +1751,6 @@ internal sealed class MacroEditorForm : Form
             ShowInTaskbar = false,
             BackColor = Theme.Window,
             ForeColor = Theme.Text,
-            AutoScaleDimensions = new SizeF(96, 96),
-            AutoScaleMode = AutoScaleMode.Dpi,
             Font = new Font("Segoe UI", 9F)
         };
         var input = new TextBox
@@ -1608,6 +1770,7 @@ internal sealed class MacroEditorForm : Form
             DialogResult = DialogResult.Cancel, FillColor = Theme.Card, HoverColor = Theme.CardHover, Font = new Font("Segoe UI", 9F)
         };
         dialog.Controls.AddRange([input, ok, cancel]);
+        ScaleToScreen(dialog);
         dialog.AcceptButton = ok;
         dialog.CancelButton = cancel;
         dialog.HandleCreated += (_, _) => NativeInterop.ApplyWindowFrame(dialog.Handle, Theme.IsDark && !Theme.HighContrast);
@@ -1638,8 +1801,17 @@ internal sealed class MacroEditorForm : Form
         }
         var text = _list.Items[e.Index]?.ToString() ?? string.Empty;
         var bounds = Rectangle.FromLTRB(e.Bounds.Left + LogicalToDeviceUnits(10), e.Bounds.Top, e.Bounds.Right - 4, e.Bounds.Bottom);
-        TextRenderer.DrawText(e.Graphics, text, _list.Font, bounds, selected ? Theme.AccentText : Theme.Text,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        var enabled = _library.IsEnabled(text);
+        if (!enabled)
+        {
+            var state = AppStrings.T("откл.", "off");
+            var width = TextRenderer.MeasureText(e.Graphics, state, _list.Font).Width;
+            TextRenderer.DrawText(e.Graphics, state, _list.Font, Rectangle.FromLTRB(bounds.Right - width, bounds.Top, bounds.Right, bounds.Bottom),
+                Theme.Muted, flags | TextFormatFlags.Right);
+            bounds.Width = Math.Max(1, bounds.Width - width);
+        }
+        TextRenderer.DrawText(e.Graphics, text, _list.Font, bounds, selected ? Theme.AccentText : enabled ? Theme.Text : Theme.Muted, flags);
     }
 
     private static string NormalizeNewLines(string text) => text.Replace("\r\n", "\n").Replace("\n", "\r\n");
@@ -1671,6 +1843,16 @@ internal sealed class MacroEditorForm : Form
             FillColor = Theme.Input, HoverColor = Theme.CardHover, BorderColor = Theme.Border
         };
         if (click is not null) button.Click += click;
+        return button;
+    }
+
+    private RoundedButton HistoryButton(string glyph, string caption, Action action)
+    {
+        var button = Small(glyph, (_, _) => action());
+        button.Font = new Font("Segoe MDL2 Assets", 9.5F);
+        button.AccessibleName = caption;
+        button.Enabled = false;
+        _toolTip.SetToolTip(button, caption);
         return button;
     }
 

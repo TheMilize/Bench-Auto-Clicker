@@ -6,6 +6,10 @@ internal sealed class TrayMenuForm : BufferedForm
     private readonly Action<ClickMode> _selectMode;
     private readonly Action _settings;
     private readonly Action _exit;
+    private readonly TrayMacros _macros;
+    private readonly BufferedTableLayoutPanel _layout;
+    private readonly CardPanel _macroCard;
+    private readonly TrayMacroList _macroList = new() { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly Label _subtitle;
     private readonly Label _status;
     private readonly Label _clicks;
@@ -20,17 +24,22 @@ internal sealed class TrayMenuForm : BufferedForm
     private bool _localToggleDown;
     private bool _snapshotApplied;
     private bool _snapshotRussian;
+    private const int HeightWithoutMacros = 328;
+    private const int MacroRow = 2;
+    private const int VisibleMacros = 6;
+    private int _macroRows;
 
-    public TrayMenuForm(Action toggle, Action<ClickMode> selectMode, Action settings, Action exit)
+    public TrayMenuForm(Action toggle, Action<ClickMode> selectMode, Action settings, Action exit, TrayMacros? macros = null)
     {
         SuspendLayout();
         _toggle = toggle;
         _selectMode = selectMode;
         _settings = settings;
         _exit = exit;
+        _macros = macros ?? TrayMacros.None;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(356, 328);
+        ClientSize = new Size(356, HeightWithoutMacros);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -43,18 +52,19 @@ internal sealed class TrayMenuForm : BufferedForm
         Text = "Bench Auto Clicker";
         Icon = BrandAssets.LoadIcon();
 
-        var layout = new BufferedTableLayoutPanel
+        var layout = _layout = new BufferedTableLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = Theme.Window,
             Padding = new Padding(16),
             Margin = Padding.Empty,
-            RowCount = 6,
+            RowCount = 7,
             ColumnCount = 1
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0)); // The macros: see FitMacros.
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
@@ -99,6 +109,24 @@ internal sealed class TrayMenuForm : BufferedForm
         }
         layout.Controls.Add(modes, 0, 1);
 
+        _macroCard = new CardPanel { Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0), Padding = new Padding(4), Visible = false };
+        _macroCard.Controls.Add(_macroList);
+        _macroList.NameClicked += macro =>
+        {
+            if (_snapshot.IsBusy)
+            {
+                _toggle();
+                return;
+            }
+            Hide(); // The macro types into the active window, which must not be this one.
+            _macros.Start(macro.Name);
+        };
+        _macroList.SwitchClicked += macro =>
+        {
+            if (_macros.SetEnabled(macro.Name, !macro.Enabled)) RefreshMacros();
+        };
+        layout.Controls.Add(_macroCard, 0, MacroRow);
+
         var summary = new CardPanel
         {
             Dock = DockStyle.Fill,
@@ -135,15 +163,15 @@ internal sealed class TrayMenuForm : BufferedForm
             _statusPill.SetBounds(summaryLayout.ClientSize.Width - pillWidth,
                 Math.Max(0, (summaryLayout.ClientSize.Height - pillHeight) / 2), pillWidth, pillHeight);
         };
-        layout.Controls.Add(summary, 0, 2);
+        layout.Controls.Add(summary, 0, 3);
 
         _toggleButton = new PrimaryButton { Dock = DockStyle.Fill, Margin = Padding.Empty };
-        _toggleButton.Click += (_, _) => _toggle();
-        layout.Controls.Add(_toggleButton, 0, 3);
+        _toggleButton.Click += (_, _) => Toggle();
+        layout.Controls.Add(_toggleButton, 0, 4);
         _hint = Label(string.Empty, 7.5F, FontStyle.Regular, Theme.Muted);
         _hint.Dock = DockStyle.Fill;
         _hint.TextAlign = ContentAlignment.MiddleCenter;
-        layout.Controls.Add(_hint, 0, 4);
+        layout.Controls.Add(_hint, 0, 5);
 
         var actions = new BufferedTableLayoutPanel
         {
@@ -177,15 +205,52 @@ internal sealed class TrayMenuForm : BufferedForm
         _exitButton.Click += (_, _) => _exit();
         actions.Controls.Add(_settingsButton, 0, 0);
         actions.Controls.Add(_exitButton, 1, 0);
-        layout.Controls.Add(actions, 0, 5);
+        layout.Controls.Add(actions, 0, 6);
         AcceptButton = _toggleButton;
         RefreshAppearance();
+        ResumeLayout(true);
+    }
+
+    private void Toggle()
+    {
+        if (_snapshot.Mode == ClickMode.Macro && !_snapshot.IsBusy) Hide(); // As above: the keys go to the active window.
+        _toggle();
+    }
+
+    /// <summary>Reads the macros again: on opening and after a change.</summary>
+    public void RefreshMacros()
+    {
+        _macroList.ShowMacros(_macros.List());
+        FitMacros();
+        if (!Visible) _macroList.ShowCurrent();
+    }
+
+    /// <summary>Macro mode adds a list of macros, and the window grows by it.</summary>
+    private void FitMacros()
+    {
+        if (!IsHandleCreated) return; // Not scaled to the screen yet.
+        var area = Screen.FromPoint(_anchor).WorkingArea;
+        var height = LogicalToDeviceUnits(HeightWithoutMacros);
+        var frame = LogicalToDeviceUnits(18); // The margin and the padding of the card.
+        var row = LogicalToDeviceUnits(TrayMacroList.LogicalRowHeight);
+        var rows = _snapshot.Mode != ClickMode.Macro ? 0
+            : Math.Min(_macroList.Items.Count, Math.Clamp((area.Height - height - frame - 16) / row, 1, VisibleMacros));
+        var added = rows == 0 ? 0 : frame + rows * row;
+        var size = new Size(Width, height + added);
+        if (rows == _macroRows && _layout.RowStyles[MacroRow].Height == added && Size == size) return;
+        if (rows > 0 && _macroRows == 0 && Visible) _macroList.IgnoreDoubleClick();
+        _macroRows = rows;
+        SuspendLayout();
+        _macroCard.Visible = rows > 0;
+        _layout.RowStyles[MacroRow].Height = added;
+        Bounds = new Rectangle(Visible ? PositionNear(_anchor, size, area) : Location, size);
         ResumeLayout(true);
     }
 
     public void ShowNear(Point anchor)
     {
         _anchor = anchor;
+        FitMacros(); // Another monitor may have room for more rows.
         Location = PositionNear(anchor, Size, Screen.FromPoint(anchor).WorkingArea);
         Show();
         // Moving from a differently scaled monitor may resize the window synchronously.
@@ -245,6 +310,8 @@ internal sealed class TrayMenuForm : BufferedForm
         var toggleHint = snapshot.Shortcuts.Toggle + (snapshot.GlobalToggleAvailable ? string.Empty : AppStrings.T(" в меню", " in menu"));
         _hint.Text = AppStrings.T($"{toggleHint} · {snapshot.EmergencyHotKey} стоп · Esc закрыть",
             $"{toggleHint} · {snapshot.EmergencyHotKey} stop · Esc close");
+        _macroList.ShowState(snapshot.Macro, snapshot.IsBusy);
+        FitMacros();
     }
 
     public void RefreshAppearance()
@@ -253,6 +320,7 @@ internal sealed class TrayMenuForm : BufferedForm
         _subtitle.Text = AppStrings.T("Быстрое управление", "Quick controls");
         _settingsButton.Text = AppStrings.T("Открыть настройки", "Open settings");
         _exitButton.Text = AppStrings.T("Выход", "Exit");
+        _macroList.RefreshAppearance();
         UpdateSnapshot(_snapshot, force: true);
         ApplyFrame();
         Invalidate(true);
@@ -278,7 +346,7 @@ internal sealed class TrayMenuForm : BufferedForm
             if (!_localToggleDown)
             {
                 _localToggleDown = true;
-                _toggle();
+                Toggle();
             }
             e.Handled = true;
             e.SuppressKeyPress = true;
@@ -298,6 +366,7 @@ internal sealed class TrayMenuForm : BufferedForm
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
+        FitMacros(); // The rows of the list have a new height.
         Location = PositionNear(_anchor, Size, Screen.FromPoint(_anchor).WorkingArea);
     }
 
@@ -305,6 +374,7 @@ internal sealed class TrayMenuForm : BufferedForm
     {
         base.OnHandleCreated(e);
         ApplyFrame();
+        FitMacros();
     }
 
     protected override void OnPaint(PaintEventArgs e)
